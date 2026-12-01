@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "eve_host": "http://YOUR_EVE_HOST",
+  "eve_user": "YOUR_EVE_USER",
+  "eve_password": "YOUR_EVE_PASSWORD",
+  "lab": "/YOUR_LAB.unl",
+  "power_interval": 30,
+  "status_interval": 30,
+  "topology_interval": 30,
+  "full_config_interval": 180,
+  "stale_after": 60,
+  "port_stale_after": 60,
+  "display_timezone": "Asia/Ho_Chi_Minh",
+  "auto_collect_loop": true,
+  "actual_json": "Auto_Collect.json",
+  "full_snapshot_path": "json/Auto_Collect.json",
+  "pfsense_ssh": {},
+  "pfsense_user": "",
+  "pfsense_password": ""
+}

@@ -1,0 +1,162 @@
+/* TopoNetAI v7.5 — targeted accessibility & presentation updates.
+   Kept separate from topology drawing geometry, port mapping, status logic and API.
+   1 remove bottom footer; 2 orbit device chips; 3 module labels;
+   4 emphasize baseline/history; 5 full-width, no-truncation tabular records;
+   6 legible topology legend and inventory. */
+
+/* 1. Footer is removed from App JSX, including its old external library link. */
+
+/* 2. Colored orbit tags: device type defines background hue, actual observed
+   UP/DOWN/UNKNOWN defines the status dot (never infer DOWN from missing data). */
+.page-dashboard .hero-visual .orbit-node {
+  --node-hue: var(--accent);
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--node-hue) 35%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--node-hue) 9%, var(--surface));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--node-hue) 9%, transparent);
+  font: 750 clamp(13px, 1vw, 16px)/1.25 'DM Sans',sans-serif;
+  color: var(--text-primary);
+  text-shadow: none;
+  white-space: nowrap;
+  z-index: 4;
+  transition: box-shadow .2s ease, transform .2s ease;
+}
+.page-dashboard .hero-visual .orbit-node:hover { transform: translateY(-2px); box-shadow: 0 7px 22px color-mix(in srgb,var(--node-hue) 16%,transparent); }
+.page-dashboard .orbit-type-firewall { --node-hue: #cf7954; }
+.page-dashboard .orbit-type-router { --node-hue: #4b80b8; }
+.page-dashboard .orbit-type-l3_switch, .page-dashboard .orbit-type-l2_switch { --node-hue: #6c74b4; }
+.page-dashboard .orbit-type-host { --node-hue: #b68a32; }
+.page-dashboard .hero-visual .orbit-node .orbit-status-dot {
+  width: 9px; height: 9px; flex: 0 0 9px; border: 0; border-radius: 50%;
+  background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb,var(--warning) 16%,transparent);
+}
+.page-dashboard .hero-visual .orbit-node.orbit-state-up .orbit-status-dot { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb,var(--success) 18%,transparent); }
+.page-dashboard .hero-visual .orbit-node.orbit-state-down .orbit-status-dot { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb,var(--danger) 20%,transparent); }
+.page-dashboard .hero-visual .orbit-node.orbit-state-unknown .orbit-status-dot { background: var(--warning); }
+
+/* 3. Navigation cards get a hierarchy distinct from the main top navigation. */
+.modules-section .module-card .module-index {
+  display: inline-flex; align-items: center; gap: 9px; max-width: 100%;
+  border: 1px solid color-mix(in srgb,var(--accent) 19%,var(--border));
+  background: color-mix(in srgb,var(--accent) 6%,var(--surface));
+  border-radius: 100px; padding: 5px 12px 5px 5px;
+  font: 750 12px/1.35 'DM Sans',sans-serif;
+  color: var(--text-primary); text-transform: none; letter-spacing: .015em;
+}
+.modules-section .module-card .module-index-number {
+  display: grid; place-items: center; width: 29px; height: 25px;
+  border-radius: 100px; background: var(--accent); color: #fff;
+  font: 800 12px 'DM Mono',monospace;
+}
+.modules-section .module-card .module-index-text { font-size: clamp(12px,.9vw,14px); font-weight: 750; }
+.modules-section .module-card.module-accent .module-index { background: var(--surface); border-color: var(--border); }
+
+/* 4. Emphasize exact device names and event types, not their descriptions. */
+.review-panel .review-list .review-device-name {
+  display:block; color: var(--text-primary); font: 800 15px/1.5 'DM Sans',sans-serif;
+  letter-spacing: .005em;
+}
+.review-panel .review-list small { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.event-history > div:not(.section-label) {
+  display: grid; grid-template-columns: minmax(110px, 155px) minmax(110px, 1fr) minmax(210px, 1.2fr);
+  align-items: center; gap: 15px; min-height: 49px; padding: 10px 0;
+  font: 13px/1.45 'DM Sans', sans-serif;
+}
+.event-history .event-state {
+  justify-self: start; display:inline-flex; align-items:center;
+  font: 800 12px 'DM Mono',monospace;
+  border-radius: 7px; background: color-mix(in srgb,var(--accent) 9%,var(--surface));
+  border: 1px solid color-mix(in srgb,var(--accent) 20%,var(--border));
+  padding: 5px 9px; color: var(--accent);
+}
+.event-history .event-state-new, .event-history .event-state-ongoing,
+.event-history .event-state-observed { color: var(--success); border-color: color-mix(in srgb,var(--success) 24%,var(--border)); background: color-mix(in srgb,var(--success) 8%,var(--surface)); }
+.event-history .event-state-resolved { color: var(--text-secondary); border-color: var(--border); background: var(--surface-soft); }
+.event-history .event-device { font: 800 14px/1.4 'DM Sans',sans-serif; color: var(--text-primary); }
+.event-history small { font-size: 11px; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+
+/* 5. Real HTML tables for 3–6 variable columns: header is always one line,
+   no ellipsis or missing fields; horizontal scrolling when narrower than data. */
+.record-block { min-width: 0; }
+.record-block h4 { font: 800 15px/1.4 'DM Sans',sans-serif; margin: 0 0 11px; color: var(--text-primary); }
+.record-table-scroll {
+  width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); scrollbar-width: thin;
+}
+.record-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.record-table { width: 100%; border-spacing:0; border-collapse: separate; table-layout: auto; font-size: 13px; }
+.record-table thead { background: color-mix(in srgb,var(--accent) 8%,var(--surface)); }
+.record-table th {
+  font: 800 12px/1.35 'DM Sans',sans-serif; letter-spacing: .045em;
+  text-transform: uppercase; color: var(--text-primary);
+  white-space: nowrap; text-align: left;
+  padding: 14px 16px; border-bottom: 1px solid var(--border-strong);
+}
+.record-table td {
+  font: 550 13px/1.45 'DM Mono',monospace;
+  color: var(--text-primary); white-space: nowrap; padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.record-table tbody tr:nth-child(even) { background: color-mix(in srgb,var(--accent) 2%,var(--surface)); }
+.record-table tbody tr:hover { background: color-mix(in srgb,var(--accent) 7%,var(--surface)); }
+.record-table tbody tr:last-child td { border-bottom: 0; }
+
+/* 6. Legible 'Read the field' legend and device list. */
+.page-topology-enterprise .topology-legend { gap: 30px; padding: 22px; }
+.page-topology-enterprise .topology-legend > .section-label { min-width: 175px; font-size: 15px; }
+.page-topology-enterprise .topology-legend .legend-copy { flex: 1 1 440px; }
+.page-topology-enterprise .topology-legend .legend-copy p { font-size: 15px; line-height: 1.65; }
+.page-topology-enterprise .topology-legend .legend-item { padding: 12px 0; }
+.page-topology-enterprise .topology-legend .legend-item strong { font: 800 15px/1.35 'DM Sans',sans-serif; }
+.page-topology-enterprise .topology-legend .legend-item small { font: 500 13px/1.45 'DM Sans',sans-serif; color: var(--text-secondary); }
+.page-topology-enterprise .topology-device-list {
+  flex: 1 1 410px; max-width: 450px; max-height: 360px; padding-top: 0;
+  border-top: 0; overflow-y: auto; overscroll-behavior-y: contain;
+}
+.page-topology-enterprise .topology-list-row {
+  display: grid; width: 100%; grid-template-columns: 12px minmax(0,1fr);
+  column-gap: 12px; row-gap: 3px; align-items:center;
+  text-align:left; border-bottom: 1px solid var(--border); padding: 13px 10px;
+  border-radius: 8px; font-family:'DM Sans',sans-serif;
+}
+.page-topology-enterprise .topology-list-row:hover, .page-topology-enterprise .topology-list-row.selected {
+  background: color-mix(in srgb,var(--accent) 7%,var(--surface));
+}
+.page-topology-enterprise .topology-device-name { grid-column: 2; font: 800 15px/1.4 'DM Sans',sans-serif; color: var(--text-primary); }
+.page-topology-enterprise .topology-device-ip { grid-column: 2; font: 500 12px/1.45 'DM Mono',monospace; color: var(--text-secondary); margin: 0; overflow-wrap: anywhere; }
+.page-topology-enterprise .topology-list-row .status-dot { width: 10px; height: 10px; align-self: center; }
+
+@media (max-width: 900px) {
+  .page-topology-enterprise .topology-device-list { max-width: none; width: 100%; }
+  .event-history > div:not(.section-label) { grid-template-columns: 110px minmax(100px,1fr) minmax(160px,1fr); }
+}
+@media (max-width: 650px) {
+  .page-dashboard .hero-visual .orbit-node { padding: 6px 8px; font-size: 11px; }
+  .event-history { overflow-x: auto; }
+  .event-history > div:not(.section-label) { min-width: 540px; }
+}
+
+/* Ensure wide record tables scroll inside the device detail, not the entire page. */
+@media (min-width: 761px) {
+  .device-layout { grid-template-columns: 300px minmax(0, 1fr); }
+}
+.device-layout > *, .device-detail, .detail-section { min-width: 0; }
+/* Event types convey lifecycle, never device health. */
+.event-history .event-state-new {
+  color: var(--danger); background: color-mix(in srgb,var(--danger) 9%,var(--surface));
+  border-color: color-mix(in srgb,var(--danger) 26%,var(--border));
+}
+.event-history .event-state-ongoing {
+  color: var(--warning); background: color-mix(in srgb,var(--warning) 9%,var(--surface));
+  border-color: color-mix(in srgb,var(--warning) 26%,var(--border));
+}
+.event-history .event-state-observed {
+  color: var(--accent); background: color-mix(in srgb,var(--accent) 9%,var(--surface));
+  border-color: color-mix(in srgb,var(--accent) 26%,var(--border));
+}
+.event-history .event-state-resolved {
+  color: var(--success); background: color-mix(in srgb,var(--success) 9%,var(--surface));
+  border-color: color-mix(in srgb,var(--success) 26%,var(--border));
+}

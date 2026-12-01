@@ -1,0 +1,54 @@
+.alerts-timezone { display: flex; align-items: center; gap: 7px; padding: 0 0 16px; color: var(--text-secondary); font-size: 12px; }
+.alerts-archive-note { padding: 12px 14px; border-left: 3px solid var(--warning); background: var(--surface-soft); color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
+@media (max-width: 1100px) { .alerts-panel .toolbar { flex-wrap: wrap; } .alerts-panel .search-field { flex-basis: 100%; } }
+.alert-row { grid-template-columns: 14px minmax(0, 1fr) auto 17px; padding: 18px 0; gap: 16px; }
+.alert-copy { min-width: 0; }
+.alert-copy p { overflow-wrap: anywhere; line-height: 1.55; }
+.alert-copy .alert-rule { display: inline-block; margin-top: 7px; font-size: 11px; }
+.alert-timestamp { display: grid; gap: 7px; text-align: right; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.alert-time-label { display: flex; justify-content: flex-end; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted); }
+.alert-time-label > span { margin-left: 3px; }
+.alert-timestamp time { font: 500 12px/1.4 'DM Mono', monospace; }
+.alert-open-icon { color: var(--text-muted); }
+
+/* Portals attach to body, outside the page animation's filter/transform. */
+.modal-backdrop { --dialog-gap: clamp(12px, 5vh, 48px); z-index: 1000; align-items: start; justify-items: center; padding: var(--dialog-gap) 16px; overflow: hidden; }
+.modal { width: min(740px, 100%); max-height: calc(100vh - 2 * var(--dialog-gap)); max-height: calc(100dvh - 2 * var(--dialog-gap)); padding: 0; overscroll-behavior: contain; border-radius: 12px; }
+.modal-head { position: sticky; top: 0; z-index: 1; gap: 20px; padding: 22px 24px; margin: 0; background: var(--surface); border-bottom: 1px solid var(--border); }
+.modal-head h2 { overflow-wrap: anywhere; }
+.modal-head .icon-button { flex-shrink: 0; }
+.modal-body { padding: 0 24px 24px; }
+.modal .detail-grid { grid-template-columns: minmax(115px, 145px) minmax(0, 1fr); border-top: 0; padding: 20px 0; }
+.detail-grid strong { overflow-wrap: anywhere; }
+.raw-evidence-note { color: var(--text-muted); font-size: 11px; margin: 20px 0 8px; }
+.modal .json-block { margin-top: 0; }
+
+.alert-notifications { position: fixed; top: 22px; right: 22px; z-index: 900; width: min(390px, calc(100vw - 32px)); max-height: calc(100dvh - 44px); display: flex; flex-direction: column; gap: 12px; overflow: auto; pointer-events: none; }
+.alert-toast { --toast-color: var(--accent); position: relative; flex-shrink: 0; padding: 16px 18px 17px; overflow: hidden; border: 1px solid var(--border-strong); border-left: 4px solid var(--toast-color); border-radius: 10px; background: var(--surface-raised); color: var(--text-primary); box-shadow: var(--shadow); pointer-events: auto; animation: toast-in .22s ease-out both; }
+.toast-warning, .toast-medium { --toast-color: var(--warning); }
+.toast-critical, .toast-high, .toast-error { --toast-color: var(--danger); }
+.toast-heading { display: flex; align-items: center; gap: 7px; color: var(--toast-color); font-size: 12px; font-weight: 700; }
+.toast-heading b { margin-left: auto; padding: 3px 7px; border-radius: 4px; background: color-mix(in srgb, var(--toast-color) 10%, var(--surface)); font-size: 10px; text-transform: uppercase; }
+.toast-heading .icon-button { width: 26px; height: 26px; margin: -4px -6px -4px 3px; }
+.toast-device { display: block; margin-top: 10px; font-size: 15px; overflow-wrap: anywhere; }
+.toast-message { margin: 5px 0 12px; color: var(--text-secondary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.toast-time { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.toast-time > span { color: var(--text-muted); font-size: 10px; }
+.toast-view { margin-top: 13px; font-size: 12px; }
+.toast-lifetime { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--toast-color); transform-origin: left; animation: toast-lifetime 12s linear forwards; opacity: .6; }
+@keyframes toast-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes toast-lifetime { to { transform: scaleX(0); } }
+@media (max-width: 650px) {
+  .alerts-summary { flex-wrap: wrap; }
+  .alert-row { grid-template-columns: 12px minmax(0, 1fr) 17px; gap: 10px; }
+  .alert-timestamp { grid-column: 2; text-align: left; gap: 4px; }
+  .alert-time-label { justify-content: flex-start; }
+  .alert-open-icon { grid-column: 3; grid-row: 1 / span 2; }
+  .modal-head { padding: 18px 16px; }
+  .modal-body { padding: 0 16px 18px; }
+  .modal .detail-grid { grid-template-columns: 105px minmax(0, 1fr); font-size: 12px; }
+  .alert-notifications { top: 16px; right: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .alert-toast, .toast-lifetime, .modal, .modal-backdrop { animation: none; }
+}

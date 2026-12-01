@@ -1,0 +1,349 @@
+{
+  "schema": "nettopoai.runtime_rules.v2",
+  "description": "Executable Python rule families only, with 5000 companion catalog scenarios (knowledge/RAG; not 5000 independent evaluators).",
+  "rules": [
+    {
+      "id": "NET-VPC-001",
+      "name": "VPC gateway does not respond",
+      "category": "gateway",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-NODE-001",
+      "name": "Expected node present",
+      "category": "topology",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-NODE-002",
+      "name": "Unexpected node",
+      "category": "topology",
+      "severity": "info",
+      "enabled": true
+    },
+    {
+      "id": "NET-COLL-001",
+      "name": "Collection unavailable",
+      "category": "collection",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-001",
+      "name": "Interface IPv4 matches baseline",
+      "category": "ip",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-002",
+      "name": "Interface subnet matches baseline",
+      "category": "subnet",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-003",
+      "name": "Host IPv4 matches baseline",
+      "category": "ip",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-004",
+      "name": "Host subnet matches baseline",
+      "category": "subnet",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-005",
+      "name": "Host gateway matches baseline",
+      "category": "gateway",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-006",
+      "name": "Observed host address is unconfigured",
+      "category": "ip",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-007",
+      "name": "Expected baseline address is not specified",
+      "category": "baseline",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-008",
+      "name": "Duplicate IPv4 across devices",
+      "category": "ip",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IF-001",
+      "name": "Interface operational state",
+      "category": "interface",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-IF-002",
+      "name": "Interface connected peer",
+      "category": "topology",
+      "severity": "medium",
+      "enabled": true
+    },
+    {
+      "id": "NET-VLAN-001",
+      "name": "Interface VLAN ID",
+      "category": "vlan",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-VLAN-002",
+      "name": "Interface access/trunk mode",
+      "category": "vlan",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-VLAN-003",
+      "name": "VLAN subinterface existence/IP/mask",
+      "category": "vlan",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-ROUTE-001",
+      "name": "Expected static route",
+      "category": "static_route",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-GW-001",
+      "name": "Firewall gateway",
+      "category": "gateway",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-001",
+      "name": "OSPF enabled",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-002",
+      "name": "OSPF process ID",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-003",
+      "name": "OSPF router ID",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-004",
+      "name": "OSPF areas",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-005",
+      "name": "OSPF expected neighbor FULL",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-006",
+      "name": "OSPF network statements",
+      "category": "ospf",
+      "severity": "medium",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-007",
+      "name": "OSPF passive interface policy",
+      "category": "ospf",
+      "severity": "medium",
+      "enabled": true
+    },
+    {
+      "id": "NET-OSPF-008",
+      "name": "OSPF route presence",
+      "category": "ospf",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-NAT-001",
+      "name": "Outbound NAT rule",
+      "category": "nat",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-PAT-001",
+      "name": "PAT port forward",
+      "category": "pat",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-FW-001",
+      "name": "Expected firewall rule",
+      "category": "firewall",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-FW-002",
+      "name": "Extra firewall rule",
+      "category": "firewall",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-NODE-003",
+      "name": "Node operational state",
+      "category": "topology",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-VLAN-004",
+      "name": "Allowed trunk VLANs",
+      "category": "vlan",
+      "severity": "high",
+      "enabled": true
+    },
+    {
+      "id": "NET-ROUTE-002",
+      "name": "Unexpected static route",
+      "category": "static_route",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-NAT-002",
+      "name": "Unexpected outbound NAT rule",
+      "category": "nat",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-PAT-002",
+      "name": "Unexpected PAT port forward",
+      "category": "pat",
+      "severity": "warning",
+      "enabled": true
+    },
+    {
+      "id": "NET-IP-009",
+      "name": "IPv4/interface mask syntax validation",
+      "category": "ip",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-IP-010",
+      "name": "Host gateway on same local subnet",
+      "category": "gateway",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-IF-003",
+      "name": "IOS interface line protocol matches baseline",
+      "category": "interface",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-IF-004",
+      "name": "Connected interface unexpected administrative shutdown",
+      "category": "interface",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-OSPF-009",
+      "name": "Duplicate OSPF Router ID among nodes",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-OSPF-010",
+      "name": "OSPF FULL neighbor reciprocal confirmation",
+      "category": "ospf",
+      "severity": "high",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-OSPF-011",
+      "name": "OSPF neighbor FULL counter consistent with neighbor list",
+      "category": "ospf",
+      "severity": "warning",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-ROUTE-003",
+      "name": "Default next-hop off directly connected subnet (review, may be recursive)",
+      "category": "static_route",
+      "severity": "warning",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-BASE-001",
+      "name": "Baseline source is auto snapshot, not approved design",
+      "category": "baseline",
+      "severity": "warning",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-BASE-002",
+      "name": "Baseline host uses 0.0.0.0 placeholders",
+      "category": "baseline",
+      "severity": "warning",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    },
+    {
+      "id": "NET-COLL-002",
+      "name": "Collection status unknown or incomplete",
+      "category": "collection",
+      "severity": "warning",
+      "enabled": true,
+      "evaluator": "Python rules/rule_engine.py"
+    }
+  ],
+  "catalog_file": "catalog_2000.json",
+  "catalog_rule_instances": 5000,
+  "catalog_is_not_executable": true
+}

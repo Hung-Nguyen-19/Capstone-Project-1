@@ -1,0 +1,85 @@
+/* NetTopoAI Enterprise Diagram v5. A real SVG UI, not an image. */
+.enterprise-scroll { width: 100%; overflow: auto; padding: 2px; scrollbar-color: var(--border-strong) transparent; }
+/* Diagram stays in readable "network paper" palette in both app themes. */
+.enterprise-svg {
+  --surface: #ffffff; --surface-raised:#f7fbfe; --surface-soft:#ecf5fa;
+  --text-primary:#17324a; --text-secondary:#45627c; --text-muted:#71879a;
+  --border:#dbe7f0; --border-strong:#aec2d2; --accent:#0b82b9;
+  --success:#1ca57c; --danger:#c6444d; --warning:#b87925;
+  display: block; min-width: 1030px; height: auto; border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.035); }
+.enterprise-surface { fill: var(--surface); stroke: var(--border); stroke-width: 1.4; }
+.enterprise-grid-line { stroke: var(--border); }
+.enterprise-zone-frame { fill: color-mix(in srgb, var(--accent) 3%, var(--surface-raised)); stroke: var(--border-strong); stroke-width: 1.5; }
+.enterprise-zone-branch .enterprise-zone-frame { fill: color-mix(in srgb,#319be6 3%,var(--surface)); stroke:color-mix(in srgb,#369ad8 38%,var(--border)); }
+.enterprise-zone-hq .enterprise-zone-frame { fill: color-mix(in srgb,#1d9f85 5%,var(--surface)); stroke: color-mix(in srgb,#1d9f85 43%,var(--border)); }
+.enterprise-zone-vlan .enterprise-zone-frame { fill: color-mix(in srgb,#a77de0 5%,var(--surface)); stroke:color-mix(in srgb,#a77de0 39%,var(--border)); }
+.enterprise-zone-divider { stroke:var(--border); stroke-width:1.4; }
+.enterprise-zone-title { fill:var(--text-primary); font:800 17px 'Manrope',sans-serif; letter-spacing:.6px; }
+.enterprise-zone-caption { fill:var(--text-muted); font:11px 'DM Mono',monospace; }
+.enterprise-zone-count { fill:var(--text-muted); font:11px 'DM Mono',monospace; }
+.enterprise-edge { stroke:color-mix(in srgb,#3e91be 82%,var(--border)); stroke-width:4.8; stroke-linecap:round; stroke-linejoin:round; fill:none; transition:stroke .18s,opacity .18s,stroke-width .18s; }
+.enterprise-edge.is-related { stroke:var(--accent); stroke-width:7; filter:drop-shadow(0 0 3px var(--accent-soft)); }
+.enterprise-edge.is-muted { opacity:.13; }
+.enterprise-edge.is-troubled:not(.is-muted) { stroke:var(--danger); stroke-dasharray:8 5; }
+.enterprise-device { cursor:pointer; outline:none; transition:opacity .18s; }
+.enterprise-device.is-muted { opacity:.28; }
+.enterprise-device:focus-visible .enterprise-device-card, .enterprise-device:hover .enterprise-device-card { stroke:var(--accent); stroke-width:3; }
+.enterprise-device.is-selected .enterprise-device-card { stroke:var(--accent); stroke-width:4; }
+.enterprise-device-card { fill:var(--surface); stroke:var(--border-strong); stroke-width:1.55; filter:drop-shadow(0px 3px 5px rgba(10,37,58,.1)); }
+.enterprise-device-icon-bg { fill:url(#enterprise-node-bg); }
+.enterprise-device-icon { color:#3997c7; }
+.enterprise-role-firewall .enterprise-device-icon { color:#d37b44; }
+.enterprise-role-router .enterprise-device-icon { color:#268fc3; }
+.enterprise-role-switch .enterprise-device-icon { color:#527bc8; }
+.enterprise-role-server .enterprise-device-icon { color:#169c8d; }
+.enterprise-role-host .enterprise-device-icon { color:#677fbe; }
+.enterprise-device-name { font:800 14px 'Manrope',sans-serif; fill:var(--text-primary); }
+.enterprise-device-desc { font:11px 'DM Mono',monospace; fill:var(--text-muted); }
+.enterprise-device-status-dot { fill:var(--success); stroke:var(--surface); stroke-width:2; }
+.enterprise-device-status-inner { fill:var(--surface); }
+.enterprise-status-down .enterprise-device-status-dot { fill:var(--danger); }
+.enterprise-status-unknown .enterprise-device-status-dot { fill:var(--warning); }
+.enterprise-status-down .enterprise-device-card { stroke:color-mix(in srgb,var(--danger) 64%,var(--border)); }
+.enterprise-status-unknown .enterprise-device-card { stroke:color-mix(in srgb,var(--warning) 55%,var(--border)); }
+.enterprise-wan-panel { fill:color-mix(in srgb,#3e99de 8%,var(--surface)); stroke:color-mix(in srgb,#3e99de 34%,var(--border)); stroke-width:1.5; stroke-dasharray:6 5; }
+.enterprise-internet { color:#368ac1; }
+.enterprise-wan-title { fill:var(--text-primary); font:800 17px 'Manrope',sans-serif; }
+.enterprise-wan-caption { fill:var(--text-secondary); font:11px 'DM Mono',monospace; }
+.enterprise-wan-disclaimer { fill:var(--text-muted); font:10px 'DM Mono',monospace; }
+.enterprise-wan-disconnected { color:var(--text-muted); }
+.enterprise-core-tag { fill:color-mix(in srgb,#289ad1 12%,var(--surface)); stroke:color-mix(in srgb,#289ad1 30%,var(--border)); }
+.enterprise-core-label { color:#3599d0; }
+.enterprise-core-label text { fill:var(--text-secondary); font:12px 'DM Mono',monospace; }
+.enterprise-outside-label { fill:var(--text-muted); font:11px 'DM Mono',monospace; }
+.enterprise-footnote { fill:var(--text-muted); font:10px 'DM Mono',monospace; }
+.enterprise-zoom-controls { display:flex;gap:6px;align-items:center; flex-wrap:wrap; }
+.enterprise-zoom-controls .topo-mode-button { padding:8px 11px; min-width:34px; }
+.enterprise-zoom-controls .zoom-label { font:10px 'DM Mono',monospace; color:var(--text-secondary); min-width:42px; text-align:center; }
+.enterprise-guide { display:flex; align-items:center; gap:14px; flex-wrap:wrap; border-top:1px solid var(--border); padding:14px 0 3px; font:10px 'DM Mono',monospace; color:var(--text-secondary); }
+.enterprise-guide strong { color:var(--text-primary); }
+.enterprise-guide span { display:inline-flex; align-items:center; gap:7px; }
+.enterprise-guide .enterprise-guide-symbol { border:2px solid var(--border-strong);width:11px;height:11px;display:inline-block;border-radius:3px; }
+.enterprise-guide .enterprise-guide-symbol.hq { border-color:#169c8d; }.enterprise-guide .enterprise-guide-symbol.branch { border-color:#3d9bd4; }.enterprise-guide .enterprise-guide-symbol.vlan { border-color:#a77de0; }
+@media(max-width:780px){ .enterprise-svg { min-width: 1040px; } .enterprise-zoom-controls { width:100%; } }
+.enterprise-page { padding-top:36px; }
+.enterprise-title-block { display:flex; justify-content:space-between; align-items:center; gap:28px; padding-bottom:25px; }
+.enterprise-title-block h1 { font-size:clamp(32px,3.8vw,50px);font-weight:800;letter-spacing:-.06em;margin:7px 0 7px; }
+.enterprise-title-block h1 em { color:#308fbf;font-family:Georgia,serif;font-weight:400; }
+.enterprise-title-block p { max-width:850px; color:var(--text-secondary);font-size:12px;line-height:1.65;margin:0; }
+.enterprise-title-block .ops-state { flex-shrink:0; }
+.enterprise-panel { padding:23px 24px 14px; }
+.enterprise-panel .topo-header { padding:0 0 12px; }
+.enterprise-panel .enterprise-scroll { margin-top:12px; }
+@media(max-width:900px){.enterprise-title-block {flex-direction:column;align-items:flex-start;}.enterprise-title-block .ops-state {margin-top:0;}}
+/* Summary map uses the same semantic enterprise zones without pretending to be a photo. */
+.ops-enterprise-mini { background:var(--surface); }
+.ops-enterprise-mini .ops-map { min-width:590px; }
+.mini-zone { fill:color-mix(in srgb,var(--surface) 88%,#70a9c0);stroke:var(--border-strong);stroke-width:1.2; }
+.mini-zone.hq { stroke:#43ac94; }.mini-zone.branch { stroke:#4f9dc9; }.mini-zone.vlan { stroke:#977bc8; }
+.mini-zone-title { font:700 11px 'DM Mono',monospace;fill:var(--text-secondary); }
+.mini-wan-tag { fill:var(--surface-raised);stroke:var(--border);stroke-dasharray:5 4; }
+.mini-enterprise-link { stroke:color-mix(in srgb,#4c96c5 72%,var(--border));fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round; }
+.mini-enterprise-name { font:10px 'DM Mono',monospace;fill:var(--text-primary); }
+.mini-enterprise-node { cursor:pointer; }
+.mini-enterprise-node:hover .ops-map-device { stroke:var(--accent);stroke-width:2; }
+.mini-footnote {font:9px 'DM Mono',monospace;fill:var(--text-muted);}

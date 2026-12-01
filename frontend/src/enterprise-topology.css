@@ -1,0 +1,140 @@
+/* Scoped to page 02; no global style changes. */
+.page-topology-enterprise .topology-layout { grid-template-columns: minmax(0,1fr); }
+.page-topology-enterprise .topology-legend { display: flex; flex-direction: row; gap: 25px; align-items: flex-start; }
+.page-topology-enterprise .topology-legend > .section-label { min-width: 150px; padding-top: 6px; }
+.page-topology-enterprise .topology-legend .legend-copy { margin-top: 0; flex: 1 1 420px; }
+.page-topology-enterprise .topology-legend .legend-copy p { margin-bottom: 14px; }
+.page-topology-enterprise .topology-device-list { margin-top:0; flex: 1 1 380px; max-width: 410px; max-height: 280px; overflow:auto; }
+.page-topology-enterprise .topology-canvas { margin-top: 14px; min-height: 0; overflow: visible; }
+.page-topology-enterprise .et-root { border: 1px solid var(--border); border-radius: 13px; background: color-mix(in srgb, var(--surface) 94%, var(--accent) 6%); overflow: hidden; }
+.et-toolbar { display:flex; align-items:center; justify-content:space-between; gap: 18px; flex-wrap:wrap; padding: 11px 14px; border-bottom: 1px solid var(--border); background:var(--surface); }
+.et-toolbar-left, .et-toolbar-right { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.et-status-key { font: 600 10px 'DM Mono',monospace; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.et-key-up { color:#098d78; } .et-key-down { color:#e05757; } .et-key-unknown { color:#b87811; }
+.et-button { padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); cursor:pointer; color:var(--text-primary); font-size:11px; }
+.et-button:hover { border-color:var(--accent); color:var(--accent); }
+.et-icon-button { width:30px; height:30px; padding:0; display:grid; place-items:center; }
+.et-zoom, .et-read-only { font: 10px 'DM Mono',monospace; color:var(--text-muted); }
+.et-read-only { display:flex; gap:5px; align-items:center; margin-left:6px; }
+.et-scroller { width:100%; overflow-x:auto; overflow-y:hidden; padding: 0 0 10px; scrollbar-width:thin; }
+.et-diagram { display:block; width:100%; height:auto; overflow:visible; }
+.et-zone > rect:first-child { fill:var(--surface); stroke:var(--border-strong); stroke-width:1.7; }
+.et-zone .et-zone-bar { fill:color-mix(in srgb, var(--accent) 8%, var(--surface)); stroke:none; }
+.et-zone-label { font:700 14px 'DM Mono',monospace; fill:var(--text-primary); letter-spacing:.5px; }
+.et-zone-sub { font:11px 'DM Mono',monospace; fill:var(--text-muted); }
+.et-core-note { fill:var(--text-muted); font-size:11px; }
+.et-wan-marker { fill: color-mix(in srgb,#55a8d8 16%,var(--surface)); stroke:#5aa7d3; stroke-width:1.5; stroke-dasharray:5 4; }
+.et-wan-text { fill:#3d8fbb; font: 600 16px 'DM Mono',monospace; }
+.et-wan-note { fill:var(--text-muted); font:10px 'DM Mono',monospace; }
+.et-wire-line { stroke:#8da7bf; stroke-width:3.8; stroke-linecap:round; opacity:.83; }
+.et-wire-up .et-wire-line { stroke:#239e8a; stroke-dasharray:none; stroke-width:4; }
+.et-wire-down .et-wire-line { stroke:#e65856; stroke-dasharray:9 6; }
+.et-wire-unknown .et-wire-line { stroke:#b1a387; stroke-dasharray:4 7; }
+.et-wire-selected .et-wire-line { stroke-width:5.5; opacity:1; filter:drop-shadow(0 0 5px color-mix(in srgb,var(--accent) 30%,transparent)); }
+.et-wire-muted { opacity:.21; }
+.et-wire-hit { stroke:transparent; stroke-width:21; cursor:pointer; }
+.et-port-tag > rect { stroke-width:1.7; fill:var(--surface); stroke:var(--border-strong); }
+.et-port-up > rect { fill:color-mix(in srgb,#239e8a 13%,var(--surface)); stroke:#159d83; }
+.et-port-down > rect { fill:color-mix(in srgb,#e65856 19%,var(--surface)); stroke:#e65856; }
+.et-port-unknown > rect { fill:color-mix(in srgb,#cf901d 13%,var(--surface)); stroke:#c28415; stroke-dasharray:3 2; }
+.et-port-tag > text { font: 700 12px 'DM Mono',monospace; fill:var(--text-primary); }
+.et-port-up > text { fill:#159d83; }
+.et-port-down > text { fill:#e65856; }
+.et-port-unknown > text { fill:#b87811; }
+.et-port-tag { pointer-events:none; }
+.et-hide-ports .et-port-tag { display:none; }
+.et-node { cursor:pointer; outline:none; }
+.et-node-aura { fill:color-mix(in srgb,var(--surface) 95%,var(--accent) 5%); stroke:var(--border-strong); stroke-width:2.4; }
+.et-state-up .et-node-aura { stroke:#159d83; }
+.et-state-down .et-node-aura { stroke:#ed5559; stroke-dasharray:5 4; }
+.et-state-unknown .et-node-aura { stroke:#cf901d; stroke-dasharray:4 5; }
+.et-node:hover .et-node-aura, .et-node:focus-visible .et-node-aura, .et-node.et-selected .et-node-aura { stroke-width:4; filter:drop-shadow(0 1px 7px color-mix(in srgb,var(--accent) 35%,transparent)); }
+.et-node.et-neighbor:not(.et-selected) .et-node-aura { stroke-width:3.2; }
+.et-node-name { fill:var(--text-primary); font: 600 15px 'DM Mono',monospace; paint-order:stroke; stroke:var(--surface); stroke-width:3px; }
+.et-node-status { font: 600 11px 'DM Mono',monospace; }
+.et-text-up { fill:#149d82; } .et-text-down { fill:#e34e53; } .et-text-unknown { fill:#c28415; }
+.et-status-pin { stroke:var(--surface); stroke-width:3; }
+.et-state-up .et-status-pin { fill:#1ba286; } .et-state-down .et-status-pin { fill:#e85555; } .et-state-unknown .et-status-pin { fill:#d2911c; }
+.et-glyph > rect:first-child, .et-glyph > ellipse:first-child, .et-glyph > path:first-child { fill:#0875b9; stroke:#025e99; stroke-width:1.4; }
+.et-glyph-router > ellipse { fill:#1876b9!important; stroke:#015b97!important; }
+.et-glyph-firewall > path:first-child { fill:#e57645; stroke:#b34c27; }
+.et-glyph-server > rect:first-child { fill:#195fb5; stroke:#0c4b87; }
+.et-glyph-host > rect:first-child { fill:#1a74b2; stroke:#07517b; }
+.et-glyph-host .et-screen { fill:#c9eafa; stroke:#5ca4d1; stroke-width:1; }
+.et-glyph .et-cutout { fill:#d0edfa; stroke:none; }
+.et-glyph .et-led { fill:#48d4a4; }
+.et-glyph .et-iconline { stroke:#e0f6ff; stroke-width:2.8; stroke-linecap:round; stroke-linejoin:round; fill:none; }
+.et-glyph-firewall .et-brick { fill:none; stroke:#fff4ea; stroke-width:2; }
+.et-foot { display:flex; justify-content:space-between; gap:15px; padding:10px 16px; border-top:1px solid var(--border); color:var(--text-secondary); font:11px 'DM Mono',monospace; }
+.et-foot b { color:var(--text-primary); }
+[data-theme='dark'] .et-key-up { color:#49c7b2; }
+[data-theme='dark'] .et-key-down { color:#ff7a82; }
+[data-theme='dark'] .et-key-unknown { color:#e7b553; }
+[data-theme='dark'] .et-text-up { fill:#40c5ac; }
+[data-theme='dark'] .et-text-down { fill:#ff7a82; }
+[data-theme='dark'] .et-text-unknown { fill:#eab45d; }
+@media(max-width:900px) {
+ .page-topology-enterprise .topology-legend { flex-direction:column; }
+ .page-topology-enterprise .topology-device-list { width:100%; max-width:none; }
+ .et-foot { flex-direction:column; }
+}
+
+/* v7.1 FIX: legacy '.topology-canvas svg' matches nested Lucide button icons.
+   Force toolbar SVGs to their intended compact sizes while keeping the large
+   enterprise map responsive. Scope only to page 02. */
+.page-topology-enterprise .topology-canvas .et-toolbar svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  min-width: 0;
+  max-width: 16px;
+  flex: 0 0 16px;
+}
+.page-topology-enterprise .topology-canvas .et-read-only svg {
+  width: 12px;
+  height: 12px;
+  max-width: 12px;
+  flex-basis: 12px;
+}
+.page-topology-enterprise .topology-canvas svg.et-diagram {
+  width: 100%;
+  height: auto;
+  max-width: none;
+}
+
+/* v7.2 — diagram fits its frame, compact status and controls BELOW the map. */
+.page-topology-enterprise .topology-canvas { margin-top: 8px; }
+.page-topology-enterprise .et-root { overflow: hidden; }
+.page-topology-enterprise .topology-canvas .et-scroller { width: 100%; overflow-x: auto; overflow-y: hidden; padding: 0; }
+.page-topology-enterprise .topology-canvas svg.et-diagram { display: block; min-width: 0; max-width: none; height: auto; margin: 0 auto; overflow: visible; }
+.et-bottom-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 14px; padding:8px 13px; border-top:1px solid var(--border); background:var(--surface); }
+.et-status-summary, .et-compact-controls { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+.et-bottom-bar .et-status-key { display:inline-block; padding:5px 7px; font-size:10px; line-height:1.1; white-space:nowrap; }
+.et-bottom-bar .et-status-key b { font-weight:800; }
+.et-mini-button, .et-mini-fit, .et-mini-toggle { border:1px solid var(--border-strong); background:var(--surface); border-radius:6px; min-height:27px; color:var(--text-primary); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+.et-mini-button { width:28px; height:27px; padding:0; font:700 17px/1 system-ui,sans-serif; }
+.et-mini-fit, .et-mini-toggle { padding:0 9px; font:600 10px 'DM Mono',monospace; }
+.et-mini-zoom { min-width:36px; text-align:center; color:var(--text-secondary); font:600 10px 'DM Mono',monospace; }
+.et-mini-button:hover, .et-mini-fit:hover, .et-mini-toggle:hover { border-color:var(--accent); color:var(--accent); }
+.et-wan-wire > line { stroke:#8b9cab; stroke-width:3.6; stroke-linecap:round; stroke-dasharray:5 5; }
+.et-wan-up > line { stroke:#239e8a; stroke-dasharray:none; }
+.et-wan-down > line { stroke:#e65856; stroke-dasharray:9 6; }
+.et-wan-unknown > line { stroke:#b1a387; stroke-dasharray:4 7; }
+@media(max-width:760px) { .et-status-summary { width:100%; } .et-compact-controls { margin-left:auto; } }
+
+/* Live status: dim only the hardware artwork; keep labels and selection legible. */
+.et-state-down .et-glyph { filter: grayscale(1) brightness(.42); opacity: .82; }
+.et-state-down .et-node-aura { fill: #303945; stroke: #e85555; stroke-dasharray: none; }
+.et-state-down .et-led, .et-state-down .et-screen { fill: #161c24; }
+.et-state-unknown .et-glyph { filter: grayscale(.8); opacity: .5; }
+.et-state-up .et-glyph { filter: none; opacity: 1; }
+.et-glyph { transition: filter .25s, opacity .25s; }
+.et-new-label { fill: #007d9c; font: 800 12px sans-serif; }
+.live-status-panel { margin: 0 20px 12px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.live-status-panel small { display: block; color: var(--text-secondary); margin-top: 5px; }
+.live-status-panel details { margin-top: 9px; }
+.live-status-panel summary { cursor: pointer; overflow-wrap: anywhere; }
+.live-status-panel p { margin: 7px 0; }
+.live-config-control { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.live-config-control small { color: var(--text-secondary); }
+.live-config-control button:disabled { opacity: .6; cursor: wait; }

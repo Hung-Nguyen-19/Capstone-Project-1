@@ -1,0 +1,223 @@
+/* TopoNetAI v7.4 — presentation polish only.
+   No changes to topology node coordinates, links, observed ports, state
+   computation, JSON requests, monitoring, or other business logic. */
+
+/* 1. Brand / navigation: balance scale to match the supplied visual reference. */
+.site-header .header-inner,
+.main-shell,
+.site-footer {
+  width: min(1660px, calc(100% - 72px));
+}
+.site-header .header-inner { min-height: 82px; gap: clamp(15px, 1.5vw, 27px); }
+.site-header .brand-mark,
+.site-header .brand-mark img { width: 53px; height: 53px; }
+.site-header .brand-copy strong { font-size: clamp(21px, 1.5vw, 26px); letter-spacing: -.055em; }
+.site-header .brand-copy small { font-size: 12px; color: var(--text-secondary); letter-spacing: .085em; }
+.site-header .nav-item { font-size: clamp(14px, 1.03vw, 17px); font-weight: 650; padding: 12px 10px; }
+.site-header .nav-item svg { width: 19px; height: 19px; }
+.site-header .nav-item em { font-size: 11px; }
+.site-header .live-signal { font-size: 12px; font-weight: 600; }
+.site-header .header-actions .icon-button { min-width: 38px; min-height: 38px; }
+
+/* 2. Overview: friendly, spacious hero; preserve original text and orbital visual. */
+.page-dashboard { padding-top: 44px; }
+.page-dashboard .hero { position: relative; min-height: 570px; padding: 26px 0 74px; gap: clamp(28px, 3vw, 64px); }
+.page-dashboard .hero::before {
+  content: ''; position: absolute; inset: -35px -38px 10px;
+  pointer-events: none; z-index: -1;
+  background: radial-gradient(ellipse 38% 56% at 82% 51%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 85%);
+}
+.page-dashboard .hero-copy { position: relative; z-index: 2; min-width: 0; }
+.page-dashboard .hero .eyebrow {
+  display: inline-flex; align-items: center; width: max-content; max-width: 100%;
+  padding: 10px 16px; border: 1px solid color-mix(in srgb, var(--accent) 15%, var(--border));
+  border-radius: 12px; background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  color: var(--accent); font: 750 clamp(13px, 1.06vw, 17px)/1.35 'DM Mono', monospace;
+  letter-spacing: .045em; box-shadow: 0 5px 24px color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.page-dashboard .hero .eyebrow::before { content: '↳'; font-size: 23px; font-weight: 800; }
+.page-dashboard .hero-title h1 { margin: 33px 0 30px; letter-spacing: -.077em; font-size: clamp(56px, 5.6vw, 90px); }
+.page-dashboard .hero-lede { max-width: 660px; font-size: clamp(17px, 1.28vw, 20px); line-height: 1.67; }
+.page-dashboard .hero-actions { gap: 15px; }
+.page-dashboard .hero-actions .button { padding: 0 23px; min-height: 55px; font-size: clamp(15px, 1.1vw, 18px); font-weight: 700; border-radius: 9px; }
+.page-dashboard .hero-actions .button svg { width: 20px; height: 20px; }
+.page-dashboard .hero-meta {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 12px 18px;
+  margin-top: 35px; padding: 12px 16px; max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  border-radius: 11px; box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 5%, transparent);
+  font: 600 clamp(11px, .9vw, 13px)/1.4 'DM Mono',monospace;
+  color: var(--text-secondary); letter-spacing: 0;
+}
+.page-dashboard .hero-meta > span { display: inline-flex; align-items: center; gap: 9px; }
+.page-dashboard .hero-meta > span + span { border-left: 1px solid var(--border-strong); padding-left: 18px; }
+.page-dashboard .hero-meta svg { flex: 0 0 18px; color: var(--accent); }
+.page-dashboard .hero-meta-label { color: var(--text-secondary); font-weight: 750; }
+.page-dashboard .hero-meta b { font-weight: 800; color: var(--text-primary); }
+.page-dashboard .hero-visual { min-height: 490px; }
+.page-dashboard .hero-visual::before {
+  content: ''; position: absolute; inset: 7% 4%;
+  background: radial-gradient(circle at 52% 51%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%);
+  pointer-events: none;
+}
+.page-dashboard .hero-visual .orbit-node {
+  font: 750 clamp(13px, 1vw, 16px)/1.25 'DM Sans', sans-serif;
+  color: var(--text-primary); white-space: nowrap; gap: 9px;
+  text-shadow: 0 1px 12px var(--bg-primary);
+}
+.page-dashboard .hero-visual .orbit-node i { width: 8px; height: 8px; flex: 0 0 8px; border-width: 2px; }
+.page-dashboard .hero-core { width: 151px; height: 151px; }
+.page-dashboard .hero-core span { font-size: 39px; font-weight: 750; }
+.page-dashboard .hero-core small { font: 750 12px/1.3 'DM Mono',monospace; }
+.page-dashboard .hero-visual .visual-caption {
+  font: 750 12px/1.5 'DM Mono',monospace; color: var(--text-secondary);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.page-dashboard .hero-visual .visual-caption b { font-weight: 750; }
+
+/* 3. Meaningful section tags: no more tiny command-like prefixes. */
+.section-label-sigil {
+  display: inline-block; width: 9px; height: 9px; flex: 0 0 9px;
+  border: 2px solid var(--accent); border-radius: 3px;
+  transform: rotate(45deg);
+}
+.section-label-number {
+  font-weight: 850; color: var(--accent);
+}
+.section-label { display: inline-flex; align-items: center; gap: 9px; font: 750 13px/1.3 'DM Mono',monospace; letter-spacing: .055em; }
+.section-label span { font-weight: 850; color: var(--accent); }
+.section-label b { font-weight: 750; color: var(--text-primary); }
+.metrics-head { gap: 16px; flex-wrap: wrap; }
+.metrics-head .section-label {
+  padding: 10px 15px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb,var(--accent) 20%,var(--border));
+  background: color-mix(in srgb,var(--accent) 7%,var(--surface));
+  font-size: 15px;
+}
+.metrics-head .section-label span {
+  min-width: 28px; padding: 4px 5px; border-radius: 6px;
+  text-align: center; background: var(--accent); color: var(--surface);
+}
+.metrics-head .tiny-note { font-size: 13px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; }
+.metrics-head .tiny-note strong { font-weight: 800; }
+.metrics-grid { gap: 12px; border: 0; }
+.metrics-grid .metric {
+  border: 1px solid var(--border); border-radius: 13px;
+  padding: 22px 20px; min-height: 155px;
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+.metrics-grid .metric.metric-accent { background: color-mix(in srgb,var(--accent) 10%,var(--surface)); }
+.metric-top { font-size: 13px; font-weight: 750; }
+.metric small { font-size: 14px; }
+.modules-section .section-head .section-label { font-size: 15px; }
+.module-index { font-size: 13px; }
+
+/* 4. Page 02–05 labels: pill with icon + number + readable page name. */
+.page-kicker {
+  display: inline-flex; align-items: center; gap: 10px; width: max-content; max-width: 100%;
+  padding: 7px 15px 7px 7px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb,var(--accent) 22%,var(--border));
+  background: color-mix(in srgb,var(--accent) 7%,var(--surface));
+  box-shadow: 0 4px 14px color-mix(in srgb,var(--accent) 5%,transparent);
+  font: 800 clamp(13px, 1vw, 16px)/1.2 'DM Mono',monospace;
+  color: var(--text-primary); text-transform: uppercase; letter-spacing: .07em;
+}
+.page-kicker-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 33px; height: 33px; border-radius: 50%; color: #fff; background: var(--accent);
+}
+.page-kicker-number { color: var(--accent); font-weight: 850; }
+.page-kicker-name { font-weight: 850; }
+.page-intro h1 { margin-top: 29px; }
+.page-intro p { font-size: clamp(17px, 1.22vw, 20px); max-width: 720px; }
+
+/* 5. Page 02 map title becomes an actual interface header, not debug text. */
+.page-topology-enterprise .topology-panel-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 18px; flex-wrap: wrap; padding: 19px 22px;
+  margin: -1px -1px 0; border-radius: 12px 12px 0 0;
+  background: linear-gradient(106deg, color-mix(in srgb,var(--accent) 10%,var(--surface)), var(--surface) 77%);
+  border-bottom: 1px solid color-mix(in srgb,var(--accent) 22%,var(--border));
+}
+.page-topology-enterprise .topology-heading-main { display: flex; align-items: center; gap: 14px; }
+.page-topology-enterprise .topology-heading-icon {
+  display: grid; place-items: center; width: 48px; height: 48px;
+  background: var(--accent); color: #fff; border-radius: 13px;
+  box-shadow: 0 6px 16px color-mix(in srgb,var(--accent) 20%,transparent);
+}
+.page-topology-enterprise .topology-heading-eyebrow {
+  display: block; font: 800 14px/1.3 'DM Mono',monospace;
+  text-transform: uppercase; letter-spacing: .075em; color: var(--accent);
+}
+.page-topology-enterprise .topology-panel-heading h2 {
+  display: flex; align-items: center; gap: 9px;
+  margin: 6px 0 0; font-size: clamp(17px,1.4vw,22px);
+  font-weight: 650; letter-spacing: -.035em; color: var(--text-primary);
+}
+.page-topology-enterprise .topology-panel-heading h2 strong { font-size: 1.15em; font-weight: 850; }
+.page-topology-enterprise .topology-title-divider { display: inline-block; width: 1px; height: 20px; background: var(--border-strong); margin: 0 2px; }
+.page-topology-enterprise .topology-heading-live {
+  display: inline-flex; align-items: center; gap: 8px; font: 750 12px/1.3 'DM Mono',monospace;
+  color: var(--text-secondary); white-space: nowrap;
+  padding: 9px 11px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface);
+}
+.page-topology-enterprise .topology-heading-live i { width: 8px; height: 8px; background: var(--text-muted); border-radius: 50%; }
+
+/* 6. Shared small copy: sufficient contrast and visual hierarchy on all pages. */
+.panel-head .section-label { font-size: 13px; }
+.panel-head h2 { font-weight: 750; }
+.topology-legend .section-label,
+.event-history .section-label,
+.assistant-aside .section-label,
+.chat-head .section-label,
+.review-panel .section-label { font-size: 14px; }
+.nav-item em, .tiny-note, .metric-top, .module-index, .alert-rule { letter-spacing: .025em; }
+
+/* Dark mode still uses the same tokens; avoid white-on-white accent chips. */
+[data-theme='dark'] .metrics-head .section-label span,
+[data-theme='dark'] .page-kicker-icon,
+[data-theme='dark'] .page-topology-enterprise .topology-heading-icon { color: #fff; }
+
+@media (max-width: 1420px) {
+  .site-header .header-inner, .main-shell, .site-footer { width: min(100% - 56px, 1400px); }
+  .site-header .nav-item { padding: 10px 8px; font-size: 14px; }
+  .site-header .nav-item svg { width: 17px; height: 17px; }
+  .page-dashboard .hero-title h1 { font-size: clamp(52px, 5.65vw, 80px); }
+  .page-dashboard .hero-visual .orbit-node { font-size: 13px; }
+  .page-dashboard .hero-meta { font-size: 11px; }
+}
+@media (max-width: 1180px) {
+  .site-header .main-nav { display: none; }
+  .site-header .main-nav.is-open { display: flex; }
+  .site-header .menu-button { display: grid; }
+  .page-dashboard .hero { gap: 26px; }
+  .page-dashboard .hero-meta { display: flex; }
+  .page-dashboard .hero-meta > span + span { border-left: none; padding-left: 0; }
+}
+@media (max-width: 760px) {
+  .site-header .header-inner, .main-shell, .site-footer { width: calc(100% - 30px); }
+  .site-header .header-inner { min-height: 70px; }
+  .site-header .brand-mark, .site-header .brand-mark img { width: 41px; height: 41px; }
+  .site-header .brand-copy strong { font-size: 19px; }
+  .page-dashboard { padding-top: 38px; }
+  .page-dashboard .hero { padding: 12px 0 40px; min-height: 0; }
+  .page-dashboard .hero .eyebrow { font-size: 11px; padding: 9px; }
+  .page-dashboard .hero-title h1 { font-size: clamp(47px, 12vw, 66px); }
+  .page-dashboard .hero-lede { font-size: 16px; }
+  .page-dashboard .hero-actions .button { font-size: 14px; min-height: 48px; padding: 0 15px; }
+  .page-dashboard .hero-meta { padding: 10px; font-size: 10px; }
+  .page-dashboard .hero-meta > span { flex-wrap: wrap; }
+  .page-dashboard .hero-visual { min-height: 360px; }
+  .page-dashboard .hero-visual .orbit-node { font-size: 11px; }
+  .page-dashboard .hero-visual .visual-caption { font-size: 10px; }
+  .metrics-head .section-label { font-size: 13px; }
+  .metrics-grid { gap: 8px; }
+  .metrics-grid .metric { padding: 14px; min-height: 125px; }
+  .page-kicker { font-size: 12px; }
+  .page-topology-enterprise .topology-panel-heading { padding: 14px; }
+  .page-topology-enterprise .topology-heading-main { gap: 10px; }
+  .page-topology-enterprise .topology-heading-icon { width: 40px; height: 40px; }
+  .page-topology-enterprise .topology-heading-eyebrow { font-size: 12px; }
+}

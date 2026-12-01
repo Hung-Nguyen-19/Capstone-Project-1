@@ -1,0 +1,31 @@
+# Local credentials and lab settings
+.env
+.env.*
+!.env.example
+monitoring/live_settings.json
+
+# Runtime observations, incident history, and private lab baseline
+json/*
+!json/.gitkeep
+!json/baseline.example.json
+*.db
+*.db-*
+*.sqlite*
+
+# Python and frontend build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# Local tooling and temporary files
+.claude/
+.streamlit/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

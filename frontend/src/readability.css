@@ -1,0 +1,122 @@
+/* TopoNetAI • readability layer • 5 screens • brand typography.
+   Intentionally no positioning, graph edges, mapping, application state,
+   collector, rule engine or incident-monitor changes. */
+
+/* Header branding and navigation */
+.site-header .header-inner { gap: clamp(12px, 1.5vw, 24px); }
+.site-header .brand { gap: 11px; }
+.site-header .brand-mark { width: 48px; height: 48px; border: 0; letter-spacing: normal; background: none; }
+.site-header .brand-mark i { display: none; }
+.site-header .brand-mark img { width: 47px; height: 47px; display:block; object-fit:contain; }
+.site-header .brand-copy { gap: 4px; }
+.site-header .brand-copy strong { font-size: 21px; font-weight: 800; line-height: 1.1; letter-spacing: -.045em; }
+.site-header .brand-copy small { font: 500 12px/1.25 'DM Mono', monospace; letter-spacing:.065em; }
+.site-header .nav-item { font-size: 15px; padding: 12px 11px; gap: 7px; font-weight: 600; }
+.site-header .nav-item em { font-size: 11px; }
+.site-header .live-signal { font: 12px 'DM Mono', monospace; }
+.site-header .theme-toggle { font: 12px 'DM Mono', monospace; }
+.site-header .main-nav { gap: 1px; }
+
+/* Overview — keep the established display-size headline. */
+.eyebrow { font-size: 14px; letter-spacing: .1em; }
+.hero-lede { font-size: 18px; line-height: 1.7; max-width: 640px; }
+.button { font-size: 15px; min-height: 43px; }
+.hero-meta { font-size: 12px; line-height: 1.55; gap: 18px; }
+.hero-visual .orbit-node { font: 600 13px/1.35 'DM Mono', monospace; gap: 7px; }
+.hero-visual .orbit-node i { width: 7px; height: 7px; flex: 0 0 7px; }
+.hero-visual .visual-caption { font: 12px/1.6 'DM Mono', monospace; }
+.hero-core small { font: 11px 'DM Mono', monospace; }
+.section-label { font: 12px 'DM Mono', monospace; letter-spacing: .05em; }
+.tiny-note { font-size: 12px; }
+.metric-top { font: 12px 'DM Mono', monospace; }
+.metric small { font-size: 13px; }
+.section-head p { font-size: 15px; }
+.module-index { font-size: 12px; }
+.module-card h3 { font-size: 21px; }
+.module-card p { font-size: 14px; }
+.text-button { font-size: 14px; }
+.ledger-number, .ledger-code { font-size: 11px; }
+.ledger-row strong { font-size: 15px; }
+.ledger-row small { font-size: 13px; }
+.pulse-state p { font-size: 13px; }
+.pulse-lines div { font-size: 13px; }
+.review-list span { font-size: 14px; }
+.review-list small { font-size: 12px; }
+
+/* Page headings / descriptions shared by Topology, Alerts, Devices, Assistant */
+.page-intro p { font-size: 18px; line-height: 1.65; }
+.legend-copy p { font-size: 14px; line-height: 1.7; }
+.legend-item strong { font-size: 14px; }
+.legend-item small { font-size: 12px; }
+.topology-device-list div { font-size: 12px; }
+
+/* Alerts: filters, severity, explanations, event history */
+.search-field input, .select-field select { font-size: 14px; }
+.select-field.compact select { font-size: 12px; }
+.alerts-summary span { font-size: 13px; }
+.alert-row strong { font-size: 15px; }
+.alert-row p { font-size: 14px; }
+.alert-rule { font-size: 12px; }
+.empty-state strong { font-size: 16px; }
+.empty-state p { font-size: 14px; }
+.event-history > p { font-size: 13px; }
+.event-history div { font-size: 12px; }
+
+/* Devices: inventory, IP/interface tables and record panels */
+.device-list-row strong { font-size: 15px; }
+.device-list-row small { font-size: 12px; }
+.device-detail-head p { font-size: 13px; }
+.signal { font-size: 12px; }
+.device-stats span, .fact span { font-size: 12px; }
+.detail-section-head h3 { font-size: 16px; }
+.mini-table-head, .mini-table-row { font-size: 12px; }
+.json-block { font-size: 12px; line-height: 1.6; }
+
+/* Assistant: messages, input, suggested prompts, evidence notes */
+.chat-head h2 { font-size: 24px; }
+.chat-message p { font-size: 16px; line-height: 1.65; }
+.chat-form input { font-size: 15px; min-height: 44px; }
+.suggestions button { font-size: 14px; line-height: 1.5; }
+.assistant-note p { font-size: 13px; }
+.modal-head h2 { font-size: 23px; }
+.detail-grid { font-size: 14px; }
+.site-footer { font-size: 12px; }
+.loading-screen > span { font-size: 14px; }
+.error-screen p { font-size: 14px; }
+
+/* Topology page 02: font/labels only, NO node positions and NO edge changes. */
+.page-topology-enterprise .et-status-key { font-size: 12px; }
+.page-topology-enterprise .et-mini-toggle,
+.page-topology-enterprise .et-mini-fit { font-size: 12px; }
+.page-topology-enterprise .et-zoom,
+.page-topology-enterprise .et-read-only,
+.page-topology-enterprise .et-foot { font-size: 12px; }
+.page-topology-enterprise .et-node-name { font-size: 16px; }
+.page-topology-enterprise .et-node-status { font-size: 12px; }
+.page-topology-enterprise .et-port-tag > text { font-size: 13px; }
+.page-topology-enterprise .et-zone-label { font-size: 15px; }
+.page-topology-enterprise .et-zone-sub { font-size: 12px; }
+
+/* Responsive text sizing prevents the expanded menu from overlapping controls. */
+@media (max-width: 1180px) {
+  .site-header .menu-button { display: grid; }
+  .site-header .main-nav { display: none; position: absolute; left: 20px; right: 20px; top: calc(100% - 1px); flex-direction:column; align-items:stretch; gap:1px; padding: 10px; border: 1px solid var(--border); background: var(--surface); box-shadow:var(--shadow); }
+  .site-header .main-nav.is-open { display:flex; }
+  .site-header .nav-item { justify-content:flex-start; padding: 12px 14px; }
+  .site-header .nav-item em { display:block; margin-left:auto; }
+  .site-header .header-actions { margin-left:auto; }
+}
+@media (max-width: 760px) {
+  .site-header .brand-mark { width: 40px; height: 40px; }
+  .site-header .brand-mark img { width: 40px; height: 40px; }
+  .site-header .brand-copy strong { font-size: 18px; }
+  .site-header .brand-copy small { display:none; }
+  .hero-lede { font-size: 16px; }
+  .eyebrow { font-size: 12px; }
+  .hero-meta { font-size: 11px; }
+  .hero-visual .orbit-node { font-size: 11px; }
+  .hero-visual .visual-caption { font-size: 11px; }
+  .page-intro p { font-size: 16px; }
+  .chat-message p { font-size: 15px; }
+  .site-footer { font-size: 11px; }
+}
