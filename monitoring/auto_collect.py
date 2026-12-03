@@ -1,121 +1,102 @@
-"""Unified full-configuration collection for the live EVE service.
-
-This module deliberately does not authenticate to EVE.  It receives the
-already-running :class:`LiveMonitor` and schedules device configuration jobs
-through its shared ``EveAdapter``.  The adapter owns the single EVE REST
-session; this module only decides which devices belong to a collection round.
-
-Keeping the round scheduler here makes the distinction clear:
-
-* ``live_eve.py`` owns EVE API/session and device console operations.
-* ``auto_collect.py`` owns full-configuration rounds and their summaries.
-* ``live_monitor.py`` owns runtime state, events, JSON files and stop/start.
-"""
+"""Bounded config scheduling: recovered nodes, new nodes, then full scans."""
 from __future__ import annotations
-
 import copy
 import time
-from concurrent.futures import Future
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:  # pragma: no cover - imported only for type checkers
-    from .live_monitor import LiveMonitor
 
 
 class AutoCollector:
-    """Run full configuration rounds through one already-authenticated service."""
-
-    def __init__(self, monitor: "LiveMonitor") -> None:
+    def __init__(self, monitor):
         self.monitor = monitor
+        self.jobs = {}
+        self.full_due = set()
+        self.full_active = False
+        self.round_counts = {'requested': 0, 'completed': 0, 'failed': 0}
 
-    def _select_uids(self, *, force_full: bool) -> list[tuple[str, dict[str, Any]]]:
-        """Reserve devices for one round without holding the state lock during I/O."""
-        monitor = self.monitor
-        now = time.time()
-        selected: list[tuple[str, dict[str, Any]]] = []
-        with monitor.lock:
-            for uid, item in monitor.inventory.items():
-                record = monitor.records.get(uid)
-                if not record or record.get("power") != "up":
+    def _select_uids(self, *, force_full=False):
+        m, now = self.monitor, time.time()
+        with m.lock:
+            if force_full and not self.full_active:
+                self.full_due = {uid for uid, r in m.records.items() if r['power'] == 'up'}
+                self.full_active = True
+                self.round_counts = {'requested': 0, 'completed': 0, 'failed': 0}
+            self.full_due.intersection_update(uid for uid, r in m.records.items() if r['power'] == 'up')
+            candidates = []
+            for uid, item in m.inventory.items():
+                r = m.records[uid]
+                if r['power'] != 'up' or uid in self.jobs or uid in m.pending_configs or uid in m.pending_probes:
                     continue
-                if uid in monitor.pending_configs or uid in monitor.pending_probes:
+                due = r.get('next_config', 0) <= now
+                if not due and uid not in self.full_due and uid not in m.config_requests:
                     continue
-                born = record.get("born") or 0
-                urgent = uid in monitor.config_requests or (
-                    born and now - born < monitor.settings["new_device_window"]
-                    and record.get("next_config", 0) <= now
-                )
-                due = record.get("next_config", 0) <= now
-                if not force_full and not (urgent or due):
+                if r['config_status'] == 'waiting' and not due:
                     continue
-                monitor.pending_configs.add(uid)
-                monitor.config_requests.discard(uid)
-                record["config_status"] = "collecting"
-                selected.append((uid, copy.deepcopy(item)))
-        return selected
+                new = bool(r.get('born') and now - r['born'] < m.settings['new_device_window'])
+                priority = 0 if r.get('recovery_pending') or uid in m.config_requests else 1 if new else 2
+                candidates.append((priority, r.get('next_config', 0), uid, item))
+            selected = []
+            capacity = max(0, int(m.settings['config_workers']) - len(m.pending_configs))
+            # Keep one slot available for a recovered/new node while a full
+            # round is in progress (when at least two workers are configured).
+            ordinary = sum(m.records.get(uid, {}).get('config_priority', 2) == 2 for uid in m.pending_configs)
+            regular_limit = max(1, int(m.settings['config_workers']) - 1)
+            for priority, _, uid, item in sorted(candidates, key=lambda row: row[:3]):
+                if len(selected) >= capacity:
+                    break
+                if priority == 2 and ordinary >= regular_limit:
+                    continue
+                m.pending_configs.add(uid)
+                m.records[uid]['config_priority'] = priority
+                ordinary += int(priority == 2)
+                m.config_requests.discard(uid)
+                m.records[uid]['config_status'] = 'collecting'
+                selected.append((uid, {**copy.deepcopy(item),
+                    '_power_generation': m.records[uid].get('power_generation', 0),
+                    '_config_priority': priority}))
+            return selected
 
-    def collect_once(self, *, force_full: bool = False) -> dict[str, Any]:
-        """Collect one round and wait for all reserved devices to finish.
-
-        A full round still uses the bounded executor from ``LiveMonitor``.  The
-        status loop remains independent, while ``EveAdapter.request`` serializes
-        REST calls through the same authenticated session.
-        """
-        monitor = self.monitor
-        selected = self._select_uids(force_full=force_full)
-        futures: list[Future[Any]] = []
-        for uid, item in selected:
-            futures.append(monitor.configs.submit(monitor._config_job, uid, item))
-
-        failures = 0
-        for future in futures:
+    def collect_once(self, *, force_full=False):
+        m = self.monitor
+        completed = failed = 0
+        for uid, future in list(self.jobs.items()):
+            if not future.done():
+                continue
+            del self.jobs[uid]
+            was_full = uid in self.full_due
+            job_failed = 0
             try:
                 future.result()
+                with m.lock:
+                    status = m.records.get(uid, {}).get('config_status')
+                    if status == 'deferred':
+                        continue
+                    job_failed = int(status == 'waiting')
             except Exception:
-                # _config_job records the per-device error.  Keep one failed
-                # device from terminating the entire long-running service.
-                failures += 1
+                job_failed = 1
+            failed += job_failed
+            if was_full:
+                self.round_counts['requested'] += 1
+                self.round_counts['completed'] += 1 - job_failed
+                self.round_counts['failed'] += job_failed
+            self.full_due.discard(uid)
+            completed += 1
+        selected = self._select_uids(force_full=force_full)
+        for uid, item in selected:
+            self.jobs[uid] = m.configs.submit(m._config_job, uid, item)
+        finished = self.full_active and not self.full_due
+        if finished:
+            self.full_active = False
+        return {'requested': completed, 'completed': completed - failed, 'failed': failed,
+                'scheduled': len(selected), 'round_finished': finished,
+                'round_counts': dict(self.round_counts),
+                'full': force_full, 'updated_at_utc': m.payload()['monitor'].get('last_update')}
 
-        # ``_config_job`` records expected device/console failures instead of
-        # raising them, so include those results in the round summary too.
-        with monitor.lock:
-            failures += sum(
-                1 for uid, _ in selected
-                if monitor.records.get(uid, {}).get('config_status') == 'waiting'
-            )
-
-        with monitor.lock:
-            data = monitor.payload()
-            if monitor.settings.get("merge_full_snapshot"):
-                monitor._merge_current_snapshot()
-        return {
-            "requested": len(selected),
-            "completed": max(0, len(selected) - failures),
-            "failed": failures,
-            "full": force_full,
-            "updated_at_utc": data["monitor"].get("last_update"),
-        }
-
-    def auto_collect(self, *, force_full: bool = False) -> dict[str, Any]:
-        """Named entry point used by the unified monitor loop."""
+    def auto_collect(self, *, force_full=False):
         return self.collect_once(force_full=force_full)
 
-    def has_urgent_work(self) -> bool:
-        """Return whether a new/explicit config should run before next full round."""
-        now = time.time()
+    def has_urgent_work(self):
+        if self.jobs or self.full_active:
+            return True
         with self.monitor.lock:
-            for uid, record in self.monitor.records.items():
-                if uid in self.monitor.pending_configs or uid in self.monitor.pending_probes:
-                    continue
-                if uid in self.monitor.config_requests:
-                    return True
-                born = record.get("born") or 0
-                if born and now - born < self.monitor.settings["new_device_window"] \
-                        and record.get("next_config", 0) <= now:
-                    return True
-                # A node that was powered off during the first inventory may
-                # become available after the first full round. Collect it as
-                # soon as its normal per-device deadline is reached.
-                if record.get("next_config", 0) <= now:
-                    return True
-        return False
+            return any(r['power'] == 'up' and (r.get('next_config', 0) <= time.time()
+                       or uid in self.monitor.config_requests)
+                       for uid, r in self.monitor.records.items())

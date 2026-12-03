@@ -63,3 +63,44 @@ test('API errors remain visible and storage failure does not discard in-memory h
   assert.match(chat.storageError, /browser could not save/)
   act(() => { renderer.unmount() })
 })
+
+test('model choice routes each request, locks during generation and retains model labels after reload', async () => {
+  const storage = new Map()
+  globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) }
+  const requests = []
+  let chat, renderer, finish
+  function Harness() { chat = useChatSession(); return null }
+  globalThis.fetch = (_, options) => {
+    const request = JSON.parse(options.body)
+    requests.push(request)
+    return new Promise(resolve => { finish = () => resolve({ ok: true, json: async () => ({ answer: request.provider + ' answer',
+      llm: { provider: request.provider, model: request.provider === 'qwen' ? 'toponetai-qwen' : 'gpt-6.2-sol' } }) }) })
+  }
+  act(() => { renderer = TestRenderer.create(React.createElement(Harness)) })
+  assert.equal(chat.provider, 'openai')
+  let pending
+  act(() => { pending = chat.ask('OpenAI question') })
+  assert.equal(requests[0].provider, 'openai')
+  await act(async () => { finish(); await pending })
+  act(() => { chat.selectProvider('qwen') })
+  assert.equal(chat.provider, 'qwen')
+  act(() => { pending = chat.ask('Qwen question') })
+  assert.equal(requests[1].provider, 'qwen')
+  assert.deepEqual(requests[1].history, [])
+  act(() => { chat.selectProvider('openai') })
+  assert.equal(chat.provider, 'qwen')
+  await act(async () => { finish(); await pending })
+  assert.equal(chat.messages[1].provider, 'openai')
+  assert.equal(chat.messages[3].provider, 'qwen')
+  assert.equal(chat.messages[3].model, 'toponetai-qwen')
+  act(() => { renderer.unmount() })
+  act(() => { renderer = TestRenderer.create(React.createElement(Harness)) })
+  assert.equal(chat.provider, 'qwen')
+  assert.equal(chat.messages.length, 4)
+  act(() => { chat.selectProvider('openai') })
+  act(() => { pending = chat.ask('OpenAI follow-up') })
+  assert.equal(requests[2].history.length, 2)
+  assert.equal(requests[2].history[1].text, 'openai answer')
+  await act(async () => { finish(); await pending })
+  act(() => { renderer.unmount() })
+})

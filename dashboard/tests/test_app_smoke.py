@@ -103,6 +103,7 @@ class ApiServerSmokeTests(unittest.TestCase):
         status, headers, body = _dispatch("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers.get("content-type", ""))
+        self.assertEqual(headers.get("cache-control"), "no-cache")
         self.assertIn('<div id="root"></div>', body.decode("utf-8"))
 
 

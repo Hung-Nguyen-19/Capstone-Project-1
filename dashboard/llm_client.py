@@ -1,4 +1,4 @@
-"""OpenAI GPT-6.2 Sol client; .env/environment is the only credential source."""
+"""OpenAI and fine-tuned Qwen clients; credentials stay in .env/environment."""
 from __future__ import annotations
 import json
 import logging
@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "gpt-6.2-sol"
@@ -53,7 +54,9 @@ def mask_key(key: str) -> str:
     return "configured" if key else ""
 
 
-def get_llm_config(root: Path = ROOT) -> dict[str, Any]:
+def get_llm_config(root: Path = ROOT, provider: str = 'openai') -> dict[str, Any]:
+    if provider not in ('openai', 'qwen'):
+        raise ValueError('provider must be openai or qwen')
     env = _load_dotenv(root)
     key = (os.environ.get("OPENAI_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()
     def number(name: str, default: int) -> int:
@@ -61,6 +64,18 @@ def get_llm_config(root: Path = ROOT) -> dict[str, Any]:
             return max(1, int(os.environ.get(name) or env.get(name) or default))
         except (ValueError, TypeError):
             return default
+    if provider == 'qwen':
+        def setting(name, default=''):
+            return str(os.environ.get(name) or env.get(name) or default).strip()
+        key = setting('QWEN_API_KEY')
+        base = setting('QWEN_BASE_URL').rstrip('/')
+        parsed = urlsplit(base)
+        valid_url = bool(parsed.scheme in ('http', 'https') and parsed.hostname and not parsed.username
+                         and not parsed.password and not parsed.query and not parsed.fragment)
+        return {'enabled': bool(key and valid_url), 'provider': 'qwen', 'model': setting('QWEN_MODEL', 'toponetai-qwen'),
+                'base_url': base, 'api_key': key, 'has_api_key': bool(key), 'masked_key': mask_key(key),
+                'key_source': 'environment' if os.environ.get('QWEN_API_KEY') else 'dotenv' if env.get('QWEN_API_KEY') else 'missing',
+                'timeout': number('QWEN_TIMEOUT', 180), 'max_completion_tokens': min(1200, number('QWEN_MAX_TOKENS', 800))}
     return {"enabled": bool(key), "provider": "openai", "model": MODEL, "base_url": BASE_URL,
             "api_key": key, "has_api_key": bool(key), "masked_key": mask_key(key),
             "key_source": "environment" if os.environ.get("OPENAI_API_KEY") else "dotenv" if env.get("OPENAI_API_KEY") else "missing",
@@ -99,29 +114,54 @@ def save_llm_settings(settings: dict[str, Any], root: Path = ROOT) -> dict[str, 
 
 
 def call_llm(user_query: str, grounded_context: str, deterministic_draft: str = "", *,
-             history: list[dict[str, str]] | None = None, root: Path = ROOT) -> tuple[str | None, dict[str, Any]]:
-    config = get_llm_config(root)
+             history: list[dict[str, str]] | None = None, root: Path = ROOT,
+             provider: str = 'openai') -> tuple[str | None, dict[str, Any]]:
+    config = get_llm_config(root, provider)
+    label = 'Qwen' if provider == 'qwen' else 'OpenAI'
+    model = config['model']
     safe = {k: v for k, v in config.items() if k != "api_key"}
     def failure(message: str, status: str = "api_error", **extra: Any):
         message = message.replace(config["api_key"], "[REDACTED]") if config["api_key"] else message
         message = re.sub(r"sk-[\w-]+", "[REDACTED]", message)[:1500]
-        LOGGER.error("[OpenAI %s] %s", MODEL, message)
+        LOGGER.error("[%s %s] %s", label, model, message)
         return None, {**safe, "status": status, "error": message, **extra}
     if not config["enabled"]:
-        return failure("Missing OPENAI_API_KEY in environment or implement_final/.env", "not_configured")
+        missing = 'Configure QWEN_BASE_URL (ending in /v1), QWEN_MODEL and QWEN_API_KEY in implement_final/.env; the Qwen server must be running.' if provider == 'qwen' else 'Missing OPENAI_API_KEY in environment or implement_final/.env'
+        return failure(missing, 'not_configured')
     messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
-    for turn in history or []:
+    # The supplied Qwen endpoint accepts at most 32 messages including system
+    # and the current question. Keep complete recent turns rather than cut text.
+    turns = (history or [])[-30:] if provider == 'qwen' else history or []
+    for turn in turns:
         if isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and isinstance(turn.get("text"), str) and not turn.get("error"):
             messages.append({"role": turn["role"], "content": turn["text"]})
     messages.append({"role": "user", "content": f"CÂU HỎI: {user_query}\n\nNGỮ CẢNH CHO LƯỢT NÀY:\n{grounded_context}"})
-    body = {"model": MODEL, "messages": messages,
-            "max_completion_tokens": config["max_completion_tokens"], "reasoning_effort": "low"}
-    req = urllib.request.Request(BASE_URL + "/chat/completions", data=json.dumps(body).encode("utf-8"),
+    body = {'model': model, 'messages': messages}
+    if provider == 'qwen':
+        body.update(max_tokens=config['max_completion_tokens'], temperature=0.1, stream=False)
+    else:
+        body.update(max_completion_tokens=config['max_completion_tokens'], reasoning_effort='low')
+    req = urllib.request.Request(config['base_url'] + '/chat/completions', data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {config['api_key']}"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=config["timeout"]) as response:
             payload = json.load(response)
     except urllib.error.HTTPError as exc:
+        if provider == 'qwen':
+            try:
+                payload = json.loads(exc.read())
+                detail = payload.get('detail') or payload.get('error') or exc.reason
+                if isinstance(detail, dict):
+                    detail = detail.get('message') or detail
+                detail = str(detail)
+            except (ValueError, AttributeError, TypeError):
+                detail = str(exc.reason)
+            kind = 'authentication' if exc.code == 401 else 'access' if exc.code in (403, 404) else 'rate_limit' if exc.code == 429 else 'context_limit' if 'tokens exceeds' in detail else 'api_request'
+            hint = {'authentication': 'Kiểm tra QWEN_API_KEY có trùng token của server Qwen.',
+                    'access': 'Kiểm tra QWEN_BASE_URL và QWEN_MODEL (model ID của server, thường là toponetai-qwen).',
+                    'rate_limit': 'GPU Qwen đang bận; chờ câu trả lời trước hoàn tất rồi thử lại.',
+                    'context_limit': 'Ngữ cảnh vượt giới hạn server Qwen. Hỏi cụ thể một thiết bị hoặc tăng giới hạn input khi host model.'}.get(kind, 'Kiểm tra log server Qwen và cấu hình endpoint.')
+            return failure(f'HTTP {exc.code}: {detail}', http_status=exc.code, error_kind=kind, hint=hint)
         error = {}
         try:
             error = json.loads(exc.read()).get("error", {})
@@ -148,21 +188,21 @@ def call_llm(user_query: str, grounded_context: str, deterministic_draft: str = 
                        request_id=request_id, error_code=code, error_kind=kind, hint=hint)
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
         return failure(f"{type(exc).__name__}: {exc}", error_kind='connection',
-                       hint='Kiểm tra kết nối Internet, timeout và chứng chỉ HTTPS. Lỗi kết nối không có nghĩa API key bị sai.')
+                       hint='Kiểm tra server Qwen đã chạy, URL/tunnel và QWEN_TIMEOUT.' if provider == 'qwen' else 'Kiểm tra kết nối Internet, timeout và chứng chỉ HTTPS. Lỗi kết nối không có nghĩa API key bị sai.')
     try:
         choice = payload["choices"][0]
         message = choice.get("message") or {}
         content = message.get("content")
         text = content.strip() if isinstance(content, str) else ""
         if choice.get("finish_reason") == "length":
-            warning = "OpenAI reached max_completion_tokens; answer may be incomplete."
-            LOGGER.warning("[OpenAI %s] %s", MODEL, warning)
+            warning = f'{label} reached its output token limit; answer may be incomplete.'
+            LOGGER.warning('[%s %s] %s', label, model, warning)
             if text:
                 return text, {**safe, "status": "truncated", "warning": warning}
             return failure(warning, "truncated")
         if not text:
-            return failure(str(message.get("refusal") or "OpenAI returned no answer"), "empty_response")
+            return failure(str(message.get('refusal') or f'{label} returned no answer'), 'empty_response')
         return text, {**safe, "status": "ok"}
     except (KeyError, TypeError, IndexError, AttributeError) as exc:
-        return failure(f"Invalid OpenAI response: {type(exc).__name__}")
+        return failure(f'Invalid {label} response: {type(exc).__name__}')
 

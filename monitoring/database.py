@@ -131,6 +131,20 @@ class IncidentDatabase:
             result.append(event)
         return result
 
+    def new_events(self, limit: int = 200) -> list[dict]:
+        """Lifecycle openings, independent of the noisy OBSERVED event limit."""
+        rows = self.db.execute(
+            "SELECT e.*, i.incident_key, i.device, i.field, i.rule_id FROM events e "
+            "JOIN incidents i ON e.incident_id=i.incident_id "
+            "WHERE e.event_type IN ('NEW', 'REOPENED') "
+            "ORDER BY e.event_id DESC LIMIT ?", (limit,)).fetchall()
+        result = []
+        for row in rows:
+            event = dict(row)
+            event["detail"] = loads(event.pop("detail_json"))
+            result.append(event)
+        return result
+
     def counts(self) -> dict:
         counts = {"NEW": 0, "ONGOING": 0, "RESOLVED": 0}
         for r in self.db.execute("SELECT state, COUNT(*) AS c FROM incidents GROUP BY state"):

@@ -132,6 +132,69 @@ class LivePipelineTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / 'json/incidents.json').read_text()), self.legacy)
         self.assertTrue((self.root / 'json/live_incidents.db').is_file())
 
+    def test_unknown_vpc_opens_once_and_feeds_popup_and_telegram_without_cli(self):
+        notifier = self.monitor.notifier
+        notifier.client = Mock()
+        notifier.client.status.return_value = {'enabled': True, 'configured': True}
+        notifier.client.send_text.return_value = {'ok': True}
+        start = time.time()
+        self.monitor.evaluate_once()
+        with patch('monitoring.notifications.time.time', return_value=start):
+            notifier.observe({**self.monitor.payload(), 'incidents': self.monitor.incident_view})
+        stranger = {'uid': 'fake:vpc', 'id': 'vpc_demo', 'name': 'VPC_DEMO', 'type': 'host',
+                    'power_status': 'up', 'interfaces': []}
+        inventory = {'fake:1': self.item, 'fake:vpc': stranger}
+        self.monitor.reconcile(inventory)
+        self.monitor.apply_powers({'fake:1': 'up', 'fake:vpc': 'up'})
+        view = self.monitor.evaluate_once()
+        incident = next(r for r in view['incidents'] if r['rule_id'] == 'NET-NODE-002')
+        self.assertEqual((incident['device'], incident['state'], incident['severity']), ('VPC_DEMO', 'NEW', 'medium'))
+        self.assertEqual(self.monitor.records['fake:vpc']['config_status'], 'pending')
+        for seconds in (1, 6):
+            with patch('monitoring.notifications.time.time', return_value=start + seconds):
+                notifier.observe({**self.monitor.payload(), 'incidents': view})
+        self.assertEqual(len(notifier.snapshot()), 1)
+        self.assertEqual(notifier.snapshot()[0]['record']['rule_id'], 'NET-NODE-002')
+        self.assertEqual(notifier.pending.qsize(), 1)
+        notifier.deliver(notifier.pending.get_nowait())
+        notifier.client.send_text.assert_called_once()
+        self.assertIn('VPC_DEMO', notifier.client.send_text.call_args.args[0])
+        self.assertIn('MEDIUM', notifier.client.send_text.call_args.args[0])
+        self.monitor.apply_powers({'fake:1': 'up', 'fake:vpc': 'up'})
+        self.monitor.observation_revision += 1
+        view = self.monitor.evaluate_once()
+        self.assertEqual(next(r for r in view['incidents'] if r['rule_id'] == 'NET-NODE-002')['state'], 'ONGOING')
+        with patch('monitoring.notifications.time.time', return_value=start + 12):
+            self.assertEqual(notifier.observe({**self.monitor.payload(), 'incidents': view}), [])
+
+    def test_unknown_vpc_resolves_after_confirmed_removal_and_reopens_if_readded(self):
+        stranger = {'uid': 'fake:vpc', 'id': 'vpc_demo', 'name': 'VPC_DEMO', 'type': 'host',
+                    'power_status': 'up', 'interfaces': []}
+        inventory = {'fake:1': self.item, 'fake:vpc': stranger}
+        self.monitor.reconcile(inventory)
+        first = self.monitor.evaluate_once()
+        incident = next(r for r in first['incidents'] if r['rule_id'] == 'NET-NODE-002')
+        self.monitor.reconcile({'fake:1': self.item})
+        self.assertIn('fake:vpc', self.monitor.inventory)
+        self.monitor.reconcile({'fake:1': self.item})
+        resolved = self.monitor.evaluate_once()
+        self.assertEqual(next(r for r in resolved['incidents'] if r['incident_id'] == incident['incident_id'])['state'], 'RESOLVED')
+        self.monitor.reconcile(inventory)
+        reopened = self.monitor.evaluate_once()
+        self.assertTrue(any(e['event_type'] == 'REOPENED' for e in reopened['recent_events']))
+
+    def test_accepting_vpc_in_baseline_resolves_its_unknown_device_incident(self):
+        stranger = {'uid': 'fake:vpc', 'id': 'vpc_demo', 'name': 'VPC_DEMO', 'type': 'host',
+                    'power_status': 'up', 'interfaces': []}
+        self.monitor.reconcile({'fake:1': self.item, 'fake:vpc': stranger})
+        self.monitor.evaluate_once()
+        baseline = copy.deepcopy(self.baseline)
+        baseline['nodes'].append({'id': 'end_devices', 'hosts': [{'name': 'VPC_DEMO'}]})
+        atomic(self.root / 'json/baseline.json', baseline)
+        self.monitor.config_revision += 1
+        view = self.monitor.evaluate_once()
+        self.assertEqual(next(r for r in view['incidents'] if r['rule_id'] == 'NET-NODE-002')['state'], 'RESOLVED')
+
     def test_own_merged_snapshot_never_replaces_newer_clean_configuration(self):
         config = copy.deepcopy(self.monitor.records['fake:1']['config'])
         stamp = self.monitor.records['fake:1']['config_updated_at']

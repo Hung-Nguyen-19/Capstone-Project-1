@@ -38,7 +38,7 @@ def state(seconds=0, severity='high', current='ONGOING', live=True):
 
 class NotificationPolicyTests(unittest.TestCase):
     def test_outages_notify_but_routine_and_resolved_records_stay_silent(self):
-        for kind in ('DEVICE_DOWN', 'PORT_DOWN', 'SOURCE_LOST', 'DEVICE_REMOVED'):
+        for kind in ('DEVICE_DOWN', 'PORT_DOWN', 'SOURCE_LOST', 'DEVICE_ADDED', 'DEVICE_REMOVED'):
             self.assertGreater(priority(event(kind, kind=kind)), 0)
         for kind in ('CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_UP', 'PORT_UP', 'SOURCE_RECOVERED', 'RESOLVED'):
             self.assertEqual(priority(event(kind, kind=kind, severity='high')), 0)
@@ -49,7 +49,8 @@ class NotificationPolicyTests(unittest.TestCase):
         engine = NotificationEngine(START)
         self.assertEqual(engine.update({'live_events': [event('existing', 0)]}, START), [])
         data = {'live_events': [event('new'), event('existing', 0)]}
-        notices = engine.update(data, START + 1)
+        self.assertEqual(engine.update(data, START + 1), [])
+        notices = engine.update(data, START + 6)
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]['record']['event_id'], 'new')
         self.assertEqual(engine.update(data, START + 2), [])
@@ -58,17 +59,24 @@ class NotificationPolicyTests(unittest.TestCase):
         engine = NotificationEngine(START)
         engine.update({}, START)
         self.assertEqual(engine.update({'live_events': [event('old', -1), event('late', 1)]}, START + 120), [])
-        self.assertEqual(len(engine.update({'live_events': [event('new', 121)]}, START + 121)), 1)
+        self.assertEqual(engine.update({'live_events': [event('new', 121)]}, START + 121), [])
+        self.assertEqual(len(engine.update({'live_events': [event('new', 121)]}, START + 126)), 1)
 
-    def test_shared_engine_reminds_high_at_60_and_medium_at_120_seconds(self):
-        for severity, interval in (('high', 60), ('critical', 60), ('warning', 120), ('medium', 120)):
+    def test_ongoing_incidents_do_not_repeat_even_when_confirmed_again(self):
+        for severity in ('high', 'critical', 'warning', 'medium'):
             engine = NotificationEngine(START)
             engine.update(state(0, severity), START)
-            self.assertEqual(engine.update(state(interval - 1, severity), START + interval - 1), [])
-            notices = engine.update(state(interval, severity), START + interval)
-            self.assertEqual(len(notices), 1)
-            self.assertEqual(notices[0]['notificationKind'], 'reminder')
-            self.assertEqual(notices[0]['timestamp'], at(interval))
+            for seconds in (60, 120, 180, 240):
+                self.assertEqual(engine.update(state(seconds, severity), START + seconds), [])
+
+    def test_escalation_of_ongoing_incident_is_not_new(self):
+        engine = NotificationEngine(START)
+        engine.update({}, START)
+        data = state(1)
+        data['incidents']['recent_events'] = [{'event_id': 1, 'incident_id': 'inc1',
+            'event_type': 'ESCALATED', 'event_at_utc': at(1), 'detail': {'to': 'critical'}}]
+        self.assertEqual(engine.update(data, START + 1), [])
+        self.assertEqual(engine.update(data, START + 6), [])
 
     def test_new_incident_and_its_event_and_finding_generate_one_notification(self):
         engine = NotificationEngine(START)
@@ -77,19 +85,20 @@ class NotificationPolicyTests(unittest.TestCase):
         record = data['incidents']['incidents'][0]
         data['incidents']['recent_events'] = [{**record, 'event_id': 1, 'event_type': 'NEW', 'event_at_utc': at(1)}]
         data['live_findings'] = {'generated_at_utc': at(1), 'findings': [{**record, 'state': 'FINDING'}]}
-        self.assertEqual(len(engine.update(data, START + 1)), 1)
+        self.assertEqual(engine.update(data, START + 1), [])
+        self.assertEqual(len(engine.update(data, START + 6)), 1)
 
-    def test_findings_escalate_without_repeating_every_evaluation(self):
+    def test_findings_without_new_lifecycle_event_do_not_push(self):
         engine = NotificationEngine(START)
         engine.update({}, START)
         def data(seconds, severity):
             return {'monitor': {'state': 'live'}, 'live_findings': {'generated_at_utc': at(seconds),
                     'findings': [{'rule_id': 'R', 'device': 'IT', 'field': 'ip', 'severity': severity, 'status': 'FAIL'}]}}
         self.assertEqual(engine.update(data(1, 'low'), START + 1), [])
-        self.assertEqual(len(engine.update(data(2, 'high'), START + 2)), 1)
+        self.assertEqual(engine.update(data(2, 'high'), START + 2), [])
         self.assertEqual(engine.update(data(3, 'high'), START + 3), [])
 
-    def test_no_reminders_after_resolution_source_loss_or_expired_evidence(self):
+    def test_no_notifications_after_resolution_source_loss_or_expired_evidence(self):
         for data in (state(60, current='RESOLVED'), state(60, live=False), state(-1000)):
             engine = NotificationEngine(START)
             engine.update(state(), START)
@@ -99,7 +108,8 @@ class NotificationPolicyTests(unittest.TestCase):
         engine = NotificationEngine(START)
         engine.update({}, START)
         data = {'monitor': {'state': 'error'}, 'live_events': [event('source', kind='SOURCE_LOST')]}
-        self.assertEqual(len(engine.update(data, START + 1)), 1)
+        self.assertEqual(engine.update(data, START + 1), [])
+        self.assertEqual(len(engine.update(data, START + 6)), 1)
 
     def test_a_resolved_incident_does_not_replay_its_recent_new_event(self):
         engine = NotificationEngine(START)
@@ -107,6 +117,29 @@ class NotificationPolicyTests(unittest.TestCase):
         data = state(2, current='RESOLVED')
         data['incidents']['recent_events'] = [{'event_id': 1, 'incident_id': 'inc1', 'event_type': 'NEW', 'event_at_utc': at(1)}]
         self.assertEqual(engine.update(data, START + 2), [])
+
+    def test_node_and_ports_group_once_and_late_dependent_ports_stay_silent(self):
+        engine = NotificationEngine(START)
+        engine.update({}, START)
+        data = {'monitor': {'state': 'live'}, 'devices': [{'name': 'switch_hs', 'status': 'down'}],
+                'live_events': [{**event('node', 1, 'DEVICE_DOWN', 'high'), 'device': 'switch_hs'},
+                                {**event('port1', 2, 'PORT_DOWN'), 'device': 'HS', 'message': 'HS e0/1: DOWN'},
+                                {**event('port2', 3, 'PORT_DOWN'), 'device': 'HS', 'message': 'HS e0/2: DOWN'}]}
+        self.assertEqual(engine.update(data, START + 3), [])
+        notices = engine.update(data, START + 8)
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(len(notices[0]['record']['related_alerts']), 3)
+        data['live_events'].append({**event('late', 9, 'PORT_DOWN'), 'device': 'HS'})
+        self.assertEqual(engine.update(data, START + 9), [])
+        self.assertEqual(engine.update(data, START + 14), [])
+
+    def test_new_device_is_important_but_old_detection_is_not_pushed(self):
+        engine = NotificationEngine(START)
+        engine.update({}, START)
+        recent = {'live_events': [event('added', 1, 'DEVICE_ADDED', 'info')]}
+        self.assertEqual(engine.update(recent, START + 1), [])
+        self.assertEqual(len(engine.update(recent, START + 6)), 1)
+        self.assertEqual(engine.update({'live_events': [event('old', 1)]}, START + 180), [])
 
 
 class TelegramDeliveryTests(unittest.TestCase):
@@ -173,6 +206,9 @@ class TelegramDeliveryTests(unittest.TestCase):
         notifier = AlertNotifier(self.root)
         notifier.client.send_text = Mock()
         notifier.deliver(self.notice(time.time() - 61))
+        delayed = self.notice()
+        delayed['timestamp'] = datetime.fromtimestamp(time.time() - 61, timezone.utc).isoformat()
+        notifier.deliver(delayed)
         notifier.client.send_text.assert_not_called()
 
     def test_popup_feed_is_generated_even_when_telegram_has_not_been_configured(self):
@@ -182,15 +218,17 @@ class TelegramDeliveryTests(unittest.TestCase):
         notifier.observe({})
         record = event('new')
         record['created_at_utc'] = datetime.fromtimestamp(start, timezone.utc).isoformat()
-        notifier.observe({'live_events': [record]})
+        with patch('monitoring.notifications.time.time', return_value=start):
+            notifier.observe({'live_events': [record]})
+        with patch('monitoring.notifications.time.time', return_value=start + 5):
+            notifier.observe({'live_events': [record]})
         self.assertEqual(len(notifier.snapshot()), 1)
         self.assertEqual(notifier.pending.qsize(), 0)
 
     def test_messages_include_severity_incident_and_vietnam_time(self):
         notice = self.notice(START)
-        notice['notificationKind'] = 'reminder'
         text = notification_text(notice)
-        self.assertIn('NHẮC LẠI', text)
+        self.assertIn('CẢNH BÁO MỚI', text)
         self.assertIn('HIGH', text)
         self.assertIn('inc1', text)
         self.assertIn('UTC+7', text)

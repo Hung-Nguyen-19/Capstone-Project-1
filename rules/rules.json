@@ -20,7 +20,7 @@
       "id": "NET-NODE-002",
       "name": "Unexpected node",
       "category": "topology",
-      "severity": "info",
+      "severity": "medium",
       "enabled": true
     },
     {

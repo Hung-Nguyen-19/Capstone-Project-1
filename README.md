@@ -69,6 +69,44 @@ Sau đó:
 
 Chỉ chạy **một** tiến trình `app.py` cho một phiên giám sát lab. Collector CLI riêng có thể tạo phiên đăng nhập EVE thứ hai và thay phiên đang dùng của dashboard.
 
+## Chọn OpenAI hoặc Qwen trong Assistant
+
+Hai ô chọn OpenAI/Qwen là radio: chỉ một model được chọn cho mỗi câu hỏi.
+Frontend gửi `provider: "openai"` hoặc `provider: "qwen"` tới `/api/chat`;
+backend đọc credential tương ứng từ `.env`. Cả hai dùng cùng nguồn quan sát
+live và RAG. Lịch sử hiển thị chung, có nhãn model cho từng câu trả lời;
+lịch sử gửi tới API được lọc theo model đã chọn. Khi một API lỗi, ứng dụng
+hiện lỗi của API đó và không tự chuyển sang model còn lại.
+
+Qwen của nhóm dựa trên `Qwen/Qwen2.5-7B-Instruct` và adapter LoRA trong
+`../toponetai_trained/run/adapter`. Thư mục model không tự trở thành một API:
+cần chạy model server trên máy GPU trước. Server đi kèm
+`../toponetai_trained/serve_adapter.py` cung cấp `/v1/chat/completions`, yêu cầu
+Bearer token, và mặc định công bố model ID **`toponetai-qwen`**.
+Không dùng script `configure_project.py` cũ vì script đó đã được vô hiệu hóa.
+
+Sau khi host lại server và thiết lập kết nối/tunnel từ máy dashboard tới server,
+điền ba dòng sau trong `.env` của `implement_final`:
+
+```dotenv
+QWEN_BASE_URL=http://127.0.0.1:8000/v1
+QWEN_MODEL=toponetai-qwen
+QWEN_API_KEY=TOKEN_CUA_SERVER_QWEN
+QWEN_TIMEOUT=180
+QWEN_MAX_TOKENS=800
+```
+
+URL trên chỉ là ví dụ khi server hoặc tunnel đang lắng nghe ở máy dashboard.
+Nếu host ở máy khác, phải dùng địa chỉ kết nối thật; `127.0.0.1` trên máy GPU
+không phải `127.0.0.1` trên máy Windows. Base URL kết thúc bằng `/v1`, không
+thêm `/chat/completions`. Token phải trùng token của model server; không dùng
+`OPENAI_API_KEY` cho Qwen. Mặc định server giới hạn input 6144 token và output
+tối đa 1200 token; vượt input sẽ báo rõ lỗi, không cắt dữ liệu mạng âm thầm.
+
+Các dòng Qwen được để sẵn trong `.env.example`. Sau khi điền cấu hình, khởi
+động lại `app.py`, tải lại dashboard và chọn Qwen để kiểm tra một câu hỏi ngắn.
+Việc host/tunnel và suy luận GPU thật cần được kiểm tra sau khi server hoạt động.
+
 ## Kiểm thử
 
 Từ thư mục gốc dự án, sau khi đã cài dependency Python:

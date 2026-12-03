@@ -10,7 +10,7 @@ import ipaddress
 import json
 from pathlib import Path
 from typing import Any
-from comparator.normalizer import to_network_model, is_unknown, is_unspecified_ip, interface_id
+from comparator.normalizer import to_network_model, is_unknown, is_unspecified_ip, interface_id, node_id
 
 RULES_PATH = Path(__file__).with_name('rules.json')
 
@@ -432,7 +432,8 @@ class NetworkRuleEngine:
                 for name,h in (node.get('hosts') or {}).items():inspect(str(h.get('name',name)),h)
             else:inspect(dev,node)
 
-    def evaluate(self, baseline:Any, observed:Any, differences:list[dict], *, baseline_name:str,actual_name:str) -> dict:
+    def evaluate(self, baseline:Any, observed:Any, differences:list[dict], *, baseline_name:str,actual_name:str,
+                 removed_end_devices=()) -> dict:
         self.checks=[]
         e=to_network_model(baseline); a=to_network_model(observed)
         if e is None or a is None:
@@ -459,7 +460,24 @@ class NetworkRuleEngine:
             self._firewall(ident,node,current)
             self._ospf(ident,node.get('ospf'),current.get('ospf'))
         for ident in sorted(set(an)-set(en)):
-            self.add('NET-NODE-002','INFO',ident,'node',None,'present','Node moi chua co trong baseline')
+            if ident != 'end_devices':
+                self.add('NET-NODE-002','INFO',ident,'node',None,'present','Node moi chua co trong baseline')
+        expected_hosts = en.get('end_devices', {}).get('hosts') or {}
+        actual_hosts = an.get('end_devices', {}).get('hosts') or {}
+        for hid, host in actual_hosts.items():
+            name = str(host.get('name') or hid)
+            if hid not in expected_hosts:
+                self.add('NET-NODE-002', 'WARNING', name, 'host', 'approved end device in baseline',
+                         'present outside baseline', 'Phát hiện end device lạ — chưa có trong baseline',
+                         'Xác minh thiết bị và quyền kết nối; chỉ cập nhật baseline sau khi được chấp thuận.')
+            else:
+                self.add('NET-NODE-002', 'PASS', name, 'host', 'approved end device in baseline',
+                         'approved end device in baseline', 'End device đã có trong baseline')
+        # Supplied only by live monitoring after confirmed inventory removal.
+        for name in removed_end_devices:
+            if node_id(name) not in actual_hosts:
+                self.add('NET-NODE-002', 'PASS', name, 'host', 'absent', 'absent',
+                         'End device lạ đã được gỡ khỏi topology EVE')
         self._vpc_gateway_checks(a)
         self._duplicates(a)
         self._validate_addresses(a)

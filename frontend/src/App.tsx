@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AsciiReveal, AsciiSkeleton } from 'ascii-reveal'
 import EnterpriseTopologyMap from './EnterpriseTopologyMap'
-import { useChatSession } from './useChatSession'
+import { MODEL_LABELS, useChatSession } from './useChatSession'
 import AlertNotifications from './AlertNotifications'
-import { AlertEntry, alertEntries, findingEntries, eventEntry, formatVietnamTime, parseTimestamp } from './alertData'
+import { AlertEntry, alertEntries, newAlertEntries, findingEntries, eventEntry, formatVietnamTime, parseTimestamp } from './alertData'
 import {
   Activity, AlertTriangle, ArrowUpRight, Bot, CalendarDays, Check, ChevronDown, CircleHelp,
   CircleX, Download, ExternalLink, Eye, FileJson, Filter, GitBranch, Globe2,
@@ -269,9 +269,10 @@ function Alerts({ snapshot, onSelect }: { snapshot: JsonMap; onSelect: (entry: A
   const [state, setState] = useState('ALL')
   const [scope, setScope] = useState('current')
   const source = useMemo<JsonMap>(() => scope === 'archived' ? { incidents: snapshot.archived_incidents || {} } : snapshot, [scope, snapshot])
-  const rows = useMemo(() => (state === 'FINDING' ? findingEntries(source) : alertEntries(source)).filter(({ record: item }) =>
+  const rows = useMemo(() => (state === 'FINDING' ? findingEntries(source) : state === 'NEW' && scope === 'current'
+    ? newAlertEntries(source) : alertEntries(source)).filter(({ record: item }) =>
     `${item.incident_id || ''} ${item.device || ''} ${item.rule_id || ''} ${item.message || ''} ${item.field || ''}`.toLowerCase().includes(query.toLowerCase()) &&
-    (state === 'ALL' || String(item.state || 'FINDING').toUpperCase() === state)), [source, query, state])
+    (state === 'ALL' || state === 'NEW' && scope === 'current' || String(item.state || 'FINDING').toUpperCase() === state)), [source, query, state, scope])
   const download = () => {
     const fields = ['incident_id', 'state', 'device', 'field', 'severity', 'rule_id', 'message', 'created_at_utc', 'first_seen_utc', 'last_seen_utc', 'resolved_at_utc']
     const csv = [['time_vietnam_utc_plus_7', ...fields].join(','), ...rows.map((entry) =>
@@ -288,7 +289,7 @@ function Alerts({ snapshot, onSelect }: { snapshot: JsonMap; onSelect: (entry: A
       <div className="toolbar">
         <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search device, rule, message…" /></label>
         {snapshot.alert_source === 'live' && <label className="select-field"><select aria-label="Alert source" value={scope} onChange={(event) => { setScope(event.target.value); setState('ALL') }}><option value="current">Current monitoring</option><option value="archived">Archived history</option></select><ChevronDown size={14} /></label>}
-        <label className="select-field"><Filter size={15} /><select value={state} onChange={(event) => setState(event.target.value)}><option value="ALL">All states</option><option value="NEW">New</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Resolved</option><option value="FINDING">Finding</option><option value="EVENT">Live events</option></select><ChevronDown size={14} /></label>
+        <label className="select-field"><Filter size={15} /><select value={state} onChange={(event) => setState(event.target.value)}><option value="ALL">All states</option><option value="NEW">New detections</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Resolved</option><option value="FINDING">Finding</option><option value="EVENT">Live events</option></select><ChevronDown size={14} /></label>
         <button className="button button-outline" onClick={download}><Download size={15} /> Export CSV</button>
       </div>
       <div className="alerts-summary"><strong>{rows.length}</strong><span>visible records / {openIncidents(source).length} active incidents / {findings(source).length} findings / {incidentRows(source).filter((row) => row.state === 'RESOLVED').length} resolved</span></div>
@@ -339,19 +340,36 @@ function RecordTable({ title, rows, fields }: { title: string; rows: JsonMap[] |
 }
 
 function Assistant({ snapshot, chat }: { snapshot: JsonMap; chat: ReturnType<typeof useChatSession> }) {
-  const { messages, prompt, setPrompt, busy, storageError, ask } = chat
-  const suggestions = ['How is the network doing right now?', 'Analyze the collected configuration.', `What is the status of ${snapshot.devices?.[0]?.name || 'the first device'}?`, 'How is OSPF currently configured?']
+  const { messages, prompt, setPrompt, busy, storageError, ask, provider, selectProvider } = chat
+  const chatScroll = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const box = chatScroll.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [messages, busy])
+  const suggestions = ['Thiết bị nào đang DOWN trên EVE?', 'Kiểm tra trạng thái các cổng của BO3.',
+    'Sw1 đã bật lại chưa? Các cổng hiện UP, DOWN hay UNKNOWN?',
+    'Có cảnh báo VPC hoặc end device lạ ngoài baseline không?',
+    'Cấu hình hiện tại có sai lệch nào so với baseline?',
+    'Phân tích các cảnh báo mới nhất và gợi ý cách kiểm tra.']
   return <main className="page">
     <PageIntro eyebrow="05 / realtime assistant" title={<>Ask about the<br /><em>observed network.</em></>} text="Ask about live status, configuration, rule findings, and incidents. Relevant troubleshooting references are retrieved from the RAG catalog." />
     <section className="assistant-layout">
       <div className="panel chat-panel">
-        <div className="chat-head"><div><SectionLabel>OpenAI GPT-6.2 Sol</SectionLabel><h2>TopoNetAI assistant</h2></div></div>
+        <div className="chat-head"><div><SectionLabel>{MODEL_LABELS[provider]}</SectionLabel><h2>TopoNetAI assistant</h2></div>
+          <fieldset className="chat-model-picker" disabled={busy}><legend>Answer with</legend>
+            <label><input type="radio" name="assistant-provider" value="openai" checked={provider === 'openai'} onChange={() => selectProvider('openai')} />OpenAI</label>
+            <label><input type="radio" name="assistant-provider" value="qwen" checked={provider === 'qwen'} onChange={() => selectProvider('qwen')} />Qwen</label>
+          </fieldset>
+        </div>
+        {provider === 'qwen' && snapshot.llm_providers?.qwen?.enabled === false && <p className="chat-provider-note">Qwen is not configured yet. Add its server URL, model ID and API token in .env.</p>}
         {storageError && <p role="alert">{storageError}</p>}
-        <div className="chat-messages" role="log" aria-label="Conversation history">
+        <div ref={chatScroll} className="chat-messages" role="log" aria-label="Conversation history">
           {!messages.length && <p>Ask about configuration, devices, ports, or OSPF. Each question reads the latest available observations.</p>}
           {messages.map((message, index) => <div className={`chat-message ${message.role}`} key={index}>
             <span className="chat-avatar">{message.role === 'assistant' ? <Bot size={15} /> : <Eye size={15} />}</span>
-            <div role={message.error ? 'alert' : undefined}>{message.text.split('\n').map((line, i) => <p key={i}>{line.replaceAll('**', '')}</p>)}
+            <div role={message.error ? 'alert' : undefined}>
+              {message.role === 'assistant' && <small className="chat-model-label" title={message.model}>{MODEL_LABELS[message.provider || 'openai']}</small>}
+              {message.text.split('\n').map((line, i) => <p key={i}>{line.replaceAll('**', '')}</p>)}
               {message.role === 'assistant' && !message.error && !!message.rag_hits?.length &&
                 <p className="chat-rag-sources">RAG references: {message.rag_hits.map((hit) => hit.rule_id).join(', ')}</p>}
             </div>

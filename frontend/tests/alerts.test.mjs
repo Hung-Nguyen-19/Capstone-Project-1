@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/alertData.ts', import.meta.url), 'utf8')
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { alertEntries, findingEntries, createAlertTracker, createNotificationFeedTracker, formatVietnamTime, shouldNotifyAlert } = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
+const { alertEntries, newAlertEntries, findingEntries, createAlertTracker, createNotificationFeedTracker, formatVietnamTime, shouldNotifyAlert } = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
 const start = Date.parse('2026-11-29T08:00:00Z')
 const at = (seconds) => new Date(start + seconds * 1000).toISOString()
 const event = (id, seconds = 1) => ({ event_id: id, event_type: 'DEVICE_DOWN', device: 'Server_Farm',
@@ -50,14 +50,14 @@ test('late historical sources and stale reconnect backlogs never appear as new a
   assert.deepEqual(tracker.update(snapshot([{ ...event('missing'), created_at_utc: undefined }, event('future', 500)]), start + 122_000), [])
 })
 
-test('findings notify once per appearance, rather than every rule evaluation', () => {
+test('finding snapshots alone do not create New popup notifications', () => {
   const tracker = createAlertTracker(start)
   tracker.update(snapshot(), start)
   const observed = (seconds, findings) => snapshot([], { live_findings: { generated_at_utc: at(seconds), findings } })
-  assert.equal(tracker.update(observed(1, [finding]), start + 1000).length, 1)
+  assert.deepEqual(tracker.update(observed(1, [finding]), start + 1000), [])
   assert.deepEqual(tracker.update(observed(2, [finding]), start + 2000), [])
   tracker.update(observed(3, []), start + 3000)
-  assert.equal(tracker.update(observed(4, [finding]), start + 4000).length, 1)
+  assert.deepEqual(tracker.update(observed(4, [finding]), start + 4000), [])
 })
 
 test('the same issue in live findings, saved findings, and an incident produces one notification', () => {
@@ -76,7 +76,7 @@ test('the same issue in live findings, saved findings, and an incident produces 
   assert.equal(result[0].record.severity, 'high')
 })
 
-test('incident lifecycle events use event_at_utc; ongoing observation does not trigger another notification', () => {
+test('only NEW and REOPENED lifecycle events notify; ongoing and escalated do not', () => {
   const tracker = createAlertTracker(start)
   tracker.update(snapshot(), start)
   const record = { ...finding, incident_id: 'inc1', state: 'NEW', first_seen_utc: at(1) }
@@ -86,7 +86,7 @@ test('incident lifecycle events use event_at_utc; ongoing observation does not t
   } })
   assert.equal(tracker.update(current('NEW', 1), start + 1000).length, 1)
   assert.deepEqual(tracker.update(current('OBSERVED', 2), start + 2000), [])
-  assert.equal(tracker.update(current('ESCALATED', 3), start + 3000).length, 1)
+  assert.deepEqual(tracker.update(current('ESCALATED', 3), start + 3000), [])
   assert.deepEqual(tracker.update(current('RESOLVED', 4, 'RESOLVED'), start + 4000), [])
   assert.equal(tracker.update(current('REOPENED', 5, 'NEW'), start + 5000).length, 1)
 })
@@ -100,7 +100,7 @@ test('reloading creates a fresh silent baseline and burst notifications are newe
 })
 
 test('collection chatter and healthy/resolved records never notify, even when labeled warning or high', () => {
-  for (const event_type of ['CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_ADDED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
+  for (const event_type of ['CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
     'DEVICE_UP', 'PORT_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'OBSERVED']) {
     assert.equal(shouldNotifyAlert({ event_type, state: 'EVENT', severity: 'high' }), false, event_type)
   }
@@ -116,7 +116,7 @@ test('meaningful failures notify by severity or explicit outage type; NEW/EVENT 
   for (const severity of ['warning', 'medium', 'high', 'critical', 'error', ' WARN ']) {
     assert.equal(shouldNotifyAlert({ ...finding, severity, status: 'FAIL' }), true, severity)
   }
-  for (const event_type of ['DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'SOURCE_LOST', 'DEVICE_REMOVED']) {
+  for (const event_type of ['DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'SOURCE_LOST', 'DEVICE_ADDED', 'DEVICE_REMOVED']) {
     assert.equal(shouldNotifyAlert({ event_type, state: 'EVENT' }), true, event_type)
   }
   for (const severity of ['info', 'low', 'debug', 'none', undefined]) {
@@ -144,20 +144,20 @@ test('only the important events in a mixed realtime batch become toasts; full al
   assert.deepEqual(tracker.update(current, start + 3000), [])
 })
 
-test('a previously suppressed finding notifies when severity rises, without repeated evaluation notifications', () => {
+test('severity changes in finding snapshots do not invent New notifications', () => {
   const tracker = createAlertTracker(start)
   const current = (seconds, severity) => snapshot([], { live_findings: {
     generated_at_utc: at(seconds), findings: [{ ...finding, status: 'FAIL', severity }],
   } })
   tracker.update(snapshot(), start)
   assert.deepEqual(tracker.update(current(1, 'low'), start + 1000), [])
-  assert.equal(tracker.update(current(2, 'warning'), start + 2000).length, 1)
+  assert.deepEqual(tracker.update(current(2, 'warning'), start + 2000), [])
   assert.deepEqual(tracker.update(current(3, 'warning'), start + 3000), [])
-  assert.equal(tracker.update(current(4, 'high'), start + 4000).length, 1)
+  assert.deepEqual(tracker.update(current(4, 'high'), start + 4000), [])
   assert.deepEqual(tracker.update(current(5, 'high'), start + 5000), [])
 })
 
-test('incident fallback notices severity escalation using its update time when event history is unavailable', () => {
+test('an ongoing incident without a NEW event is not treated as new', () => {
   const tracker = createAlertTracker(start)
   const current = (seconds, severity) => snapshot([], { incidents: { incidents: [{
     ...finding, incident_id: 'inc1', state: 'ONGOING', severity,
@@ -165,8 +165,7 @@ test('incident fallback notices severity escalation using its update time when e
   }] } })
   tracker.update(current(0, 'low'), start)
   const escalated = tracker.update(current(1, 'high'), start + 1000)
-  assert.equal(escalated.length, 1)
-  assert.equal(escalated[0].timestamp, at(1))
+  assert.deepEqual(escalated, [])
   assert.deepEqual(tracker.update(current(2, 'high'), start + 2000), [])
 })
 
@@ -177,31 +176,17 @@ const ongoing = (severity, seconds, state = 'ONGOING', live = true) => snapshot(
   }] },
 })
 
-test('HIGH and CRITICAL reminders repeat at 60 seconds without becoming new incidents', () => {
-  for (const severity of ['high', 'critical']) {
+test('ongoing confirmations do not generate repeat popup notifications', () => {
+  for (const severity of ['high', 'critical', 'warning', 'medium']) {
     const tracker = createAlertTracker(start)
     tracker.update(ongoing(severity, 0), start)
-    assert.deepEqual(tracker.update(ongoing(severity, 59), start + 59_000), [])
-    const reminders = tracker.update(ongoing(severity, 60), start + 60_000)
-    assert.equal(reminders.length, 1)
-    assert.equal(reminders[0].notificationKind, 'reminder')
-    assert.equal(reminders[0].record.incident_id, 'inc1')
-    assert.equal(reminders[0].timestamp, at(60))
-    assert.deepEqual(tracker.update(ongoing(severity, 119), start + 119_000), [])
-    assert.equal(tracker.update(ongoing(severity, 120), start + 120_000).length, 1)
+    for (const seconds of [60, 120, 180]) {
+      assert.deepEqual(tracker.update(ongoing(severity, seconds), start + seconds * 1000), [])
+    }
   }
 })
 
-test('WARNING and MEDIUM reminders repeat at 120 seconds', () => {
-  for (const severity of ['warning', 'medium']) {
-    const tracker = createAlertTracker(start)
-    tracker.update(ongoing(severity, 0), start)
-    assert.deepEqual(tracker.update(ongoing(severity, 119), start + 119_000), [])
-    assert.equal(tracker.update(ongoing(severity, 120), start + 120_000).length, 1)
-  }
-})
-
-test('reminders stop on resolution, stale source, unsafe scan, or expired confirmation', () => {
+test('resolution, stale source, unsafe scan, or expired confirmation stay silent', () => {
   for (const next of [ongoing('high', 60, 'RESOLVED'), ongoing('high', 60, 'ONGOING', false), ongoing('high', -1000)]) {
     const tracker = createAlertTracker(start)
     tracker.update(ongoing('high', 0), start)
@@ -214,7 +199,7 @@ test('reminders stop on resolution, stale source, unsafe scan, or expired confir
   assert.deepEqual(tracker.update(unsafe, start + 60_000), [])
 })
 
-test('information and routine collection never get reminders', () => {
+test('information and routine collection never get notifications', () => {
   for (const next of [ongoing('info', 120), ongoing('low', 120), snapshot([{
     ...event('config', 120), event_type: 'CONFIG_UPDATED', severity: 'info',
   }], { monitor: { state: 'live' } })]) {
@@ -251,7 +236,19 @@ test('shared backend feed is silent on initial load and displays each new notice
   const data = { notification_feed: [notice('new', 1), notice('old', 0)] }
   assert.equal(tracker.update(data, start + 1000)[0].id, 'new')
   assert.deepEqual(tracker.update(data, start + 2000), [])
-  assert.equal(tracker.update({ notification_feed: [notice('reminder', 61, 'reminder')] }, start + 61_000)[0].notificationKind, 'reminder')
+  assert.deepEqual(tracker.update({ notification_feed: [notice('reminder', 61, 'reminder')] }, start + 61_000), [])
+})
+
+test('New detections uses detection events rather than a stale NEW incident state', () => {
+  const current = snapshot([{ ...event('down', 86401), event_type: 'PORT_DOWN' }], {
+    incidents: { incidents: [
+      { ...finding, incident_id: 'old', state: 'NEW', first_seen_utc: at(1) },
+      { ...finding, incident_id: 'fresh', state: 'ONGOING', first_seen_utc: at(86402) },
+    ], new_events: [{ event_id: 7, incident_id: 'fresh', event_type: 'NEW', event_at_utc: at(86402) }] },
+  })
+  const entries = newAlertEntries(current)
+  assert.deepEqual(entries.map(({ record }) => record.event_id), [7, 'down'])
+  assert.equal(entries[0].timestamp, at(86402))
 })
 
 test('shared feed does not calculate extra client-side reminders or replay a delayed backlog', () => {
@@ -260,4 +257,21 @@ test('shared feed does not calculate extra client-side reminders or replay a del
   tracker.update(active, start)
   assert.deepEqual(tracker.update({ ...ongoing('high', 60), notification_feed: [] }, start + 60_000), [])
   assert.deepEqual(tracker.update({ notification_feed: [{ id: 'late', emitted_at_utc: at(1), timestamp: at(1), record: event('late') }] }, start + 120_000), [])
+})
+
+test('unknown VPC NEW incident appears in New detections and produces one popup', () => {
+  const record = { rule_id: 'NET-NODE-002', device: 'VPC_DEMO', field: 'host', state: 'NEW',
+    severity: 'medium', status: 'WARNING', message: 'Unknown end device outside baseline', incident_id: 'vpc-new' }
+  const added = { ...event('added'), event_type: 'DEVICE_ADDED', baseline_check_pending: true }
+  assert.equal(shouldNotifyAlert(added), false)
+  const entries = newAlertEntries({ live_events: [added], incidents: { incidents: [record], new_events: [
+    { event_id: 1, incident_id: record.incident_id, event_type: 'NEW', event_at_utc: at(1) },
+  ] } })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].record.device, 'VPC_DEMO')
+  const tracker = createNotificationFeedTracker(start)
+  tracker.update({ notification_feed: [] }, start)
+  const snapshot = { notification_feed: [{ ...entries[0], emitted_at_utc: at(6), priority: 2 }] }
+  assert.equal(tracker.update(snapshot, start + 6000).length, 1)
+  assert.deepEqual(tracker.update(snapshot, start + 7000), [])
 })

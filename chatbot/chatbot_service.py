@@ -19,9 +19,12 @@ def ask_chatbot(
     history: list[dict[str, str]] | None = None,
     use_llm: bool | None = None,
     root: Path = ROOT,
+    provider: str = 'openai',
 ) -> dict[str, Any]:
     """Read fresh evidence each turn; legacy dashboard data is ignored."""
-    return answer_live(prompt, root=root, live=live, history=history, use_llm=use_llm)
+    if provider not in ('openai', 'qwen'):
+        raise ValueError('provider must be openai or qwen')
+    return answer_live(prompt, root=root, live=live, history=history, use_llm=use_llm, provider=provider)
 
 
 def search_rag_catalog(
@@ -79,6 +82,8 @@ def get_chatbot_status(root: Path = ROOT) -> dict[str, Any]:
         "runtime_families": index.total_runtime_families,
         "categories": categories,
         "llm": safe_llm,
+        "providers": {name: {k: v for k, v in get_llm_config(root, name).items() if k != 'api_key'}
+                      for name in ('openai', 'qwen')},
     }
 
 

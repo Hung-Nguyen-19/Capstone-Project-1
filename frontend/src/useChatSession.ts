@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type ChatMessage = { role: 'user' | 'assistant'; text: string; error?: boolean; rag_hits?: { rule_id: string; title: string }[] }
+export type ChatProvider = 'openai' | 'qwen'
+export const MODEL_LABELS = { openai: 'OpenAI GPT-6.2 Sol', qwen: 'Qwen2.5-7B-Instruct · TopoNetAI' }
+export type ChatMessage = { role: 'user' | 'assistant'; text: string; error?: boolean; provider?: ChatProvider; model?: string; rag_hits?: { rule_id: string; title: string }[] }
 const STORAGE_KEY = 'toponetai-chat-gpt62-v1'
+const PROVIDER_KEY = 'toponetai-chat-provider-v1'
 
 export function useChatSession() {
+  const [provider, setProvider] = useState<ChatProvider>(() => {
+    try { return localStorage.getItem(PROVIDER_KEY) === 'qwen' ? 'qwen' : 'openai' } catch { return 'openai' }
+  })
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
@@ -15,6 +21,7 @@ export function useChatSession() {
   const [busy, setBusy] = useState(false)
   const [storageError, setStorageError] = useState('')
   const inFlight = useRef(false)
+  useEffect(() => { try { localStorage.setItem(PROVIDER_KEY, provider) } catch { /* Selection remains available in memory. */ } }, [provider])
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(messages))
@@ -27,19 +34,21 @@ export function useChatSession() {
   const ask = async (value = prompt) => {
     if (!value.trim() || inFlight.current) return
     inFlight.current = true
-    const history = messages.filter((m) => !m.error)
-    setMessages((items) => [...items, { role: 'user', text: value }])
+    const selected = provider
+    const history = messages.filter((m) => !m.error && (m.provider || 'openai') === selected)
+    setMessages((items) => [...items, { role: 'user', text: value, provider: selected }])
     setPrompt('')
     setBusy(true)
     try {
       const response = await fetch('/api/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: value, history }),
+        body: JSON.stringify({ prompt: value, history, provider: selected }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
       setMessages((items) => [...items, {
         role: 'assistant', text: data.answer || data.error || 'No answer was returned.',
+        provider: selected, model: typeof data.llm?.model === 'string' ? data.llm.model : undefined,
         error: data.mode === 'llm_error' || data.mode === 'missing_live_data' || !!data.error,
         rag_hits: Array.isArray(data.rag_hits) ? data.rag_hits
           .filter((hit: unknown): hit is { rule_id: string; title: string } =>
@@ -49,7 +58,7 @@ export function useChatSession() {
       }])
     } catch (error) {
       setMessages((items) => [...items, {
-        role: 'assistant', error: true,
+        role: 'assistant', error: true, provider: selected,
         text: `Could not send your question: ${error instanceof Error ? error.message : 'Connection error'}. Check that the dashboard server is running.`,
       }])
     } finally {
@@ -57,5 +66,6 @@ export function useChatSession() {
       setBusy(false)
     }
   }
-  return { messages, prompt, setPrompt, busy, storageError, ask }
+  const selectProvider = (next: ChatProvider) => { if (!inFlight.current && (next === 'openai' || next === 'qwen')) setProvider(next) }
+  return { messages, prompt, setPrompt, busy, storageError, ask, provider, selectProvider }
 }

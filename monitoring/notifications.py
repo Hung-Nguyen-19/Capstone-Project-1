@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import queue
+import re
 import threading
 import time
 import uuid
@@ -15,10 +16,12 @@ from .telegram_notify import TelegramClient, notification_text
 
 LOGGER = logging.getLogger('toponetai.notifications')
 SEVERITIES = {'warning': 1, 'warn': 1, 'medium': 2, 'high': 3, 'error': 3, 'critical': 4, 'fatal': 4}
-ROUTINE = {'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_ADDED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
-           'DEVICE_UP', 'PORT_UP', 'LINK_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'RECOVERED', 'OBSERVED', 'ONGOING'}
-IMPORTANT = {'DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'DEVICE_REMOVED', 'SOURCE_LOST'}
+ROUTINE = {'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
+           'DEVICE_UP', 'PORT_UP', 'LINK_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'RECOVERED', 'OBSERVED', 'ONGOING', 'ESCALATED'}
+IMPORTANT = {'DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'DEVICE_ADDED', 'DEVICE_REMOVED', 'SOURCE_LOST'}
 HEALTHY = {'PASS', 'OK', 'NORMAL', 'UP', 'RESOLVED', 'RECOVERED', 'INFO'}
+FRESH_SECONDS = 60
+GROUP_SECONDS = 5
 
 
 def epoch(value):
@@ -34,6 +37,8 @@ def priority(record):
     state = str(record.get('state') or '').strip().upper()
     detail = record.get('detail') or {}
     status = str(record.get('status') or detail.get('status') or '').strip().upper()
+    if kind == 'DEVICE_ADDED' and record.get('baseline_check_pending'):
+        return 0  # The host's NET-NODE-002 NEW incident is the single push source.
     if kind in ROUTINE or state in HEALTHY or status in HEALTHY:
         return 0
     severity = str(record.get('severity') or detail.get('severity') or detail.get('to') or '').strip().lower()
@@ -58,28 +63,20 @@ class NotificationEngine:
         self.started_at = int(time.time() if started_at is None else started_at)
         self.initialized = False
         self.seen = {}
-        self.previous = {}
-        self.last_notified = {}
+        self.pending = {}
+        self.recent_outages = {}
 
     def update(self, snapshot, now=None):
         now = time.time() if now is None else now
         incidents = snapshot.get('incidents') or {}
         records = incidents.get('incidents') or []
-        active = {}
-        for record in records:
-            if record.get('state') in ('NEW', 'ONGOING'):
-                active[issue_key(record)] = (record, record.get('last_seen_utc') or timestamp(record), 'Detected')
-        documents = [snapshot.get('live_findings') or {}, snapshot.get('findings') or {}]
-        for document in documents:
-            for record in document.get('findings') or []:
-                active.setdefault(issue_key(record), (record, document.get('generated_at_utc') or timestamp(record), 'Evaluated'))
-        candidates = []
-        represented = set()
+        by_id = {record.get('incident_id'): record for record in records}
+        openings = incidents.get('new_events') if 'new_events' in incidents else incidents.get('recent_events') or []
         events = [('live', record) for record in snapshot.get('live_events') or []]
-        for event in incidents.get('recent_events') or []:
-            if event.get('event_type') not in ('NEW', 'REOPENED', 'ESCALATED'):
+        for event in openings:
+            if event.get('event_type') not in ('NEW', 'REOPENED'):
                 continue
-            incident = next((r for r in records if r.get('incident_id') == event.get('incident_id')), {})
+            incident = by_id.get(event.get('incident_id')) or {}
             if incident.get('state') == 'RESOLVED':
                 continue
             detail = event.get('detail') or {}
@@ -87,52 +84,78 @@ class NotificationEngine:
                       'severity': detail.get('severity') or detail.get('to') or incident.get('severity'),
                       'message': detail.get('message') or incident.get('message') or event['event_type']}
             events.append(('incident', record))
+        monitor = snapshot.get('monitor') or {}
+        live = not monitor or monitor.get('state') == 'live'
+        safe = live and incidents.get('monitor', {}).get('safe_to_process') is not False
+        devices = {node_id(d.get('name')): d for d in snapshot.get('devices') or []}
+        self.recent_outages = {key: at for key, at in self.recent_outages.items() if now - at < FRESH_SECONDS}
         for source, record in events:
-            stamp = timestamp(record)
+            stamp = record.get('event_at_utc') if source == 'incident' else timestamp(record)
             identity = (source, record.get('event_id'), record.get('event_type'), stamp, issue_key(record))
             if identity in self.seen:
                 continue
             self.seen[identity] = True
-            if self.initialized and priority(record) and self.fresh(stamp, now):
-                candidates.append((record, stamp, 'Detected', False))
-                represented.add(issue_key(record))
-        source_live = snapshot.get('monitor', {}).get('state') == 'live'
-        safe = source_live and incidents.get('monitor', {}).get('safe_to_process') is not False
-        for key, (record, confirmed, label) in active.items():
-            rank = priority(record)
-            if not rank:
+            if not self.initialized or not priority(record) or not self.fresh(stamp, now):
                 continue
-            before = self.previous.get(key)
-            if self.initialized and safe and key not in represented and (before is None or rank > before):
-                stamp = (record.get('updated_at_utc') or confirmed) if before is not None else timestamp(record) or confirmed
-                if self.fresh(stamp, now):
-                    candidates.append((record, stamp, label, False))
-                    represented.add(key)
-            last = self.last_notified.setdefault(key, now)
-            interval = 60 if rank >= 3 else 120
-            at = epoch(confirmed)
-            max_age = max(60, float(snapshot.get('monitor', {}).get('full_config_interval') or 180) * 2)
-            if self.initialized and safe and key not in represented and now - last >= interval and at is not None and now - max_age <= at <= now + 5:
-                candidates.append((record, confirmed, 'Last confirmed', True))
+            if source == 'incident' and not safe:
+                continue
+            if source == 'live' and not live and record.get('event_type') != 'SOURCE_LOST':
+                continue
+            key = node_id(record.get('device')) or 'network'
+            node_down = str(devices.get(key, {}).get('status') or '').lower() == 'down'
+            dependent = source == 'incident' and record.get('rule_id') in ('NET-NODE-003', 'NET-IF-001', 'NET-IF-004')
+            if node_down and key in self.recent_outages and (record.get('event_type') == 'PORT_DOWN' or dependent):
+                continue
+            group = self.pending.setdefault(key, {'started': now, 'items': []})
+            group['items'].append((record, stamp))
         notices = []
-        for record, stamp, label, reminder in candidates:
-            self.last_notified[issue_key(record)] = now
-            notice = {'id': uuid.uuid4().hex, 'record': copy.deepcopy(record), 'timestamp': stamp,
-                      'timeLabel': label, 'priority': priority(record),
-                      'emitted_at_utc': datetime.fromtimestamp(now, timezone.utc).isoformat()}
-            if reminder:
-                notice['notificationKind'] = 'reminder'
-            notices.append(notice)
-        self.previous = {key: priority(record) for key, (record, _, _) in active.items()}
-        self.last_notified = {key: at for key, at in self.last_notified.items() if key in active}
+        for key, group in list(self.pending.items()):
+            if now - group['started'] < GROUP_SECONDS:
+                continue
+            del self.pending[key]
+            items = [(record, stamp) for record, stamp in group['items'] if self.fresh(stamp, now)]
+            if not items:
+                continue
+            outage = next((record for record, _ in items if record.get('event_type') == 'DEVICE_DOWN'), None)
+            anchor = copy.deepcopy(outage or max(items, key=lambda item: priority(item[0]))[0])
+            rank = max(priority(record) for record, _ in items)
+            strongest = next(record for record, _ in items if priority(record) == rank)
+            anchor['severity'] = strongest.get('severity') or ('warning' if rank == 1 else 'high')
+            if str(anchor['severity']).lower() in ('info', 'low', 'none'):
+                anchor['severity'] = 'warning'
+            if len(items) > 1:
+                ports = set()
+                for record, _ in items:
+                    match = re.search(r'interfaces\.([^.]+)\.', str(record.get('field') or ''))
+                    if not match and record.get('event_type') == 'PORT_DOWN':
+                        match = re.search(r'\b([\w/]+):\s*DOWN\b', str(record.get('message') or ''), re.I)
+                    if match:
+                        ports.add(match.group(1))
+                if outage:
+                    anchor['message'] = 'Thiết bị DOWN trên EVE' + (f'; {len(ports)} cổng liên quan' if ports else '')
+                elif ports:
+                    names = ', '.join(sorted(ports)[:4])
+                    anchor['message'] = f'{len(ports)} cổng DOWN trên {anchor.get("device") or "thiết bị"}: {names}'
+                else:
+                    anchor['message'] = f'{len(items)} cảnh báo mới trên {anchor.get("device") or "thiết bị"}'
+                anchor['related_alerts'] = [{'event_type': record.get('event_type'), 'rule_id': record.get('rule_id'),
+                                             'field': record.get('field'), 'message': record.get('message'),
+                                             'incident_id': record.get('incident_id'), 'timestamp': stamp}
+                                            for record, stamp in items]
+            if outage:
+                self.recent_outages[key] = now
+            stamp = min((stamp for _, stamp in items), key=lambda value: epoch(value) or 0)
+            notices.append({'id': uuid.uuid4().hex, 'record': anchor, 'timestamp': stamp,
+                            'timeLabel': 'Detected', 'priority': rank,
+                            'emitted_at_utc': datetime.fromtimestamp(now, timezone.utc).isoformat()})
         self.initialized = True
         while len(self.seen) > 4000:
             del self.seen[next(iter(self.seen))]
-        return sorted(notices, key=lambda n: (-n['priority'], n.get('notificationKind') == 'reminder', -(epoch(n['timestamp']) or 0)))
+        return sorted(notices, key=lambda n: (-n['priority'], -(epoch(n['timestamp']) or 0)))
 
     def fresh(self, stamp, now):
         at = epoch(stamp)
-        return at is not None and max(self.started_at, now - 60) <= at <= now + 5
+        return at is not None and max(self.started_at, now - FRESH_SECONDS) <= at <= now + 5
 
 
 class AlertNotifier:
@@ -182,7 +205,9 @@ class AlertNotifier:
     def deliver(self, notice):
         for attempt in range(3):
             emitted = epoch(notice.get('emitted_at_utc'))
-            if self.stop_event.is_set() or emitted is None or time.time() - emitted > 60:
+            detected = epoch(notice.get('timestamp'))
+            if self.stop_event.is_set() or emitted is None or detected is None or \
+                    time.time() - emitted > FRESH_SECONDS or time.time() - detected > FRESH_SECONDS:
                 return
             result = self.client.send_text(notification_text(notice))
             with self.lock:

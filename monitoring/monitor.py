@@ -119,6 +119,7 @@ def make_view(db: IncidentDatabase, *, health: dict, result: dict | None,
         "current_baseline_reviews": len((document or {}).get('needs_review') or []),
         "incidents": db.all_incidents(),
         "recent_events": db.recent_events(),
+        "new_events": db.new_events(),
         # These ONLY contain changes in this processing cycle; no spam each 5 seconds.
         "notifications": (result or {}).get('notifications', []),
     }

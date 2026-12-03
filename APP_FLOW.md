@@ -34,6 +34,20 @@ flowchart TD
     T --> U[OpenAI GPT-6.2 Sol]
     U --> M
 ```
+  "power_interval": 20,        // Kiểm tra thiết bị bật/tắt trên EVE
+  "status_interval": 20,       // Lịch kiểm tra trạng thái cổng qua CLI
+  "topology_interval": 30,     // Phát hiện node mới và thay đổi đường nối
+  "full_config_interval": 180, // Thu đầy đủ cấu hình, IP, VLAN, routing...
+
+  "new_device_window": 120,    // Khoảng thời gian ưu tiên thu cấu hình node mới
+  "new_device_retry": 20,      // Thử thu lại khi node mới đang khởi động
+
+  "stale_after": 60,           // Quá 60 giây thiếu dữ liệu EVE thì trạng thái hết hạn
+  "port_stale_after": 60,      // Quá 60 giây thiếu bằng chứng cổng mới thì hiện UNKNOWN
+
+  "probe_workers": 6,         // Tối đa 6 tác vụ probe chạy đồng thời
+  "config_workers": 4,        // Tối đa 4 tác vụ thu cấu hình chạy đồng thời
+  "retry_after_error": 30     // Thời gian chờ thử lại khi vòng thu cấu hình gặp lỗi
 
 ## Trình tự thực tế
 

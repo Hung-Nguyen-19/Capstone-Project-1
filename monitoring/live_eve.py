@@ -10,10 +10,13 @@ import copy
 import ipaddress
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import quote, urlparse
 
 import nettopoai_auto_collect_json_main as c
+from .observations import CollectionDeferred
 
 
 def state(value):
@@ -43,18 +46,46 @@ class EveAdapter:
         # session instead of creating one session per worker thread.
         self.session = c.requests.Session()
         self.session_lock = threading.RLock()
+        self.power_requested = threading.Event()
         self.authenticated = False
         self.consoles = {}
         self.locks = {}
         self.lock_guard = threading.Lock()
+        self.probe_requests = {}
+        self.closed = threading.Event()
+        self.port_observer = None
+        self.collection_allowed = None
+        self.collection_yield = None
         self.inventory_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="eve-api")
 
     def lock(self, uid):
         with self.lock_guard:
             return self.locks.setdefault(uid, threading.Lock())
 
-    def request(self, suffix):
-        with self.session_lock:
+    def probe_request(self, uid):
+        with self.lock_guard:
+            return self.probe_requests.setdefault(uid, threading.Event())
+
+    @contextmanager
+    def _api_slot(self, power=False):
+        while not self.closed.is_set():
+            if not power and self.power_requested.is_set():
+                self.closed.wait(.05)
+                continue
+            if not self.session_lock.acquire(timeout=.1):
+                continue
+            if not power and self.power_requested.is_set():
+                self.session_lock.release()
+                continue
+            try:
+                yield
+            finally:
+                self.session_lock.release()
+            return
+        raise RuntimeError('Monitor stopped')
+
+    def request(self, suffix, *, power=False):
+        with self._api_slot(power):
             for attempt in range(2):
                 if not self.authenticated:
                     login = self.session.post(self.base + '/api/auth/login', json={
@@ -90,7 +121,11 @@ class EveAdapter:
         return self.lab + ':' + str(raw.get('uuid') or raw.get('id') or key)
 
     def powers(self):
-        return {self.uid(k, n): state(n.get('status')) for k, n in c.keyed_items(self.request('/nodes')) if isinstance(n, dict)}
+        self.power_requested.set()
+        try:
+            return {self.uid(k, n): state(n.get('status')) for k, n in c.keyed_items(self.request('/nodes', power=True)) if isinstance(n, dict)}
+        finally:
+            self.power_requested.clear()
 
     def inventory(self):
         nodes = []
@@ -154,24 +189,49 @@ class EveAdapter:
             tn.close()
 
     def _command(self, tn, command, vpc=False, timeout=3):
-        tn.write((command + '\r\n').encode('ascii'))
+        # A single CR avoids a second empty command/prompt being mistaken for
+        # completion of the next show command on IOS consoles.
+        tn.write((command + '\r').encode('ascii'))
         pattern = rb'(?m)^[^\r\n ]+[>#]\s*$'
         # Use one multiline flag at the beginning (Python 3.11+ requires this).
         if vpc:
             pattern = rb'(?m)^[^\r\n ]+>\s*$'
-        i, _, raw = tn.expect([pattern], timeout=timeout)
-        if i < 0:
-            raise TimeoutError('Device prompt not ready')
-        text = raw.decode('utf-8', 'replace').replace('\r', '')
-        if re.search(r'(?:Username|Password|login):\s*$', text, re.I):
-            raise RuntimeError('Console requires authentication')
-        return text
+        deadline = time.monotonic() + timeout
+        text = ''
+        while time.monotonic() < deadline:
+            i, _, raw = tn.expect([pattern], timeout=max(.01, deadline - time.monotonic()))
+            text += re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw.decode('utf-8', 'replace')).replace('\r', '')
+            if re.search(r'(?:Username|Password|login):\s*$', text, re.I):
+                raise RuntimeError('Console requires authentication')
+            if i < 0:
+                break
+            # Ignore leftover prompts until this command's own echo arrives.
+            if not command or command in text:
+                if re.search(r'(?m)^[^\r\n ]+\(config[^)]*\)[>#]\s*$', text):
+                    raise RuntimeError('Console is in configuration mode')
+                return text
+        raise TimeoutError('No complete response for CLI command')
+
+    @staticmethod
+    def interface_observation(output):
+        ports, details = {}, {}
+        for raw_name, row in c.parse_ip_brief(output).items():
+            admin, oper, protocol = (row.get(k) for k in ('admin_status', 'oper_status', 'protocol_status'))
+            observed = 'down' if 'down' in (admin, oper, protocol) else 'up' if oper == protocol == 'up' else 'unknown'
+            key = c.key_name(raw_name)
+            ports[key] = observed
+            details[key] = {k: row[k] for k in ('admin_status', 'oper_status', 'protocol_status')}
+        if not ports:
+            raise ValueError('CLI response has no interface rows')
+        return {'reachable': True, 'ports': ports, 'port_details': details, 'reason': 'CLI / show ip interface brief'}
 
     def probe(self, device):
         uid, n = device['uid'], device['_raw']
         lock = self.lock(uid)
+        self.probe_request(uid).set()
         if not lock.acquire(blocking=False):
             return None  # Config owns this console. Never interleave CLI commands.
+        self.probe_request(uid).clear()
         try:
             kind = ' '.join(str(n.get(key) or '') for key in ('template', 'type', 'icon', 'image')).lower()
             if c.is_pfsense_node(n):
@@ -217,24 +277,7 @@ class EveAdapter:
                 return {'reachable': True, 'ports': {'eth0': 'up' if probe == 'reachable' else 'down' if probe == 'unreachable' else 'unknown'}, 'gateway_probe': {'status': probe, 'target': target},
                         'reason': 'VPCS gateway probe'}
             out = self._command(tn, 'show ip interface brief')
-            ports = {}
-            details = {}
-            for raw_name, row in c.parse_ip_brief(out).items():
-                admin = row.get('admin_status')
-                oper = row.get('oper_status')
-                protocol = row.get('protocol_status')
-
-                if admin == 'down' or oper == 'down' or protocol == 'down':
-                    state = 'down'
-                elif oper == 'up' and protocol == 'up':
-                    state = 'up'
-                else:
-                    state = 'unknown'
-
-                ports[c.key_name(raw_name)] = state
-                details[c.key_name(raw_name)] = {k: row[k] for k in ('admin_status', 'oper_status', 'protocol_status')}
-            return {'reachable': True if ports else None, 'ports': ports, 'port_details': details,
-                    'reason': 'CLI / show ip interface brief' if ports else 'CLI chưa trả về trạng thái cổng'}
+            return self.interface_observation(out)
         except Exception as exc:
             self.drop_console(uid)
             # Authentication/parser failures are not evidence of power off.
@@ -242,33 +285,64 @@ class EveAdapter:
         finally:
             lock.release()
 
+    def _config_command(self, device, command):
+        uid = device['uid']
+        if self.collection_yield and self.collection_yield(device):
+            raise CollectionDeferred('Higher priority device waiting')
+        # A pending probe gets the console before the next configuration
+        # command. Never interrupt a command already in flight.
+        deadline = time.monotonic() + 5
+        while self.probe_request(uid).is_set() and time.monotonic() < deadline:
+            if self.closed.wait(.05):
+                raise RuntimeError('Monitor stopped')
+        if self.closed.is_set() or (self.collection_allowed and not self.collection_allowed(device)):
+            raise RuntimeError('Device power changed during collection')
+        with self.lock(uid):
+            tn = self._console(uid, device['_raw'])
+            try:
+                tn.read_very_eager()
+                prompt = self._command(tn, '')
+                if prompt.rstrip().endswith('>'):
+                    self._command(tn, 'enable')
+                self._command(tn, 'terminal length 0')
+                output = self._command(tn, command, timeout=6 if command == 'show interfaces' else 4)
+                if command == 'show ip interface brief' and self.port_observer:
+                    self.port_observer(device, self.interface_observation(output))
+                return output
+            except Exception:
+                self.drop_console(uid)
+                raise
+
     def collect_config(self, device):
         uid = device['uid']
-        with self.lock(uid):
-            self.drop_console(uid)
-            raw = copy.deepcopy(device['_context'])
-            n = next(n for n in raw['nodes'] if n['uid'] == uid)
-            kind = ' '.join(str(n.get(key) or '') for key in ('template', 'type', 'icon', 'image')).lower()
-            if c.is_pfsense_node(n):
+        raw = copy.deepcopy(device['_context'])
+        n = next(n for n in raw['nodes'] if n['uid'] == uid)
+        kind = ' '.join(str(n.get(key) or '') for key in ('template', 'type', 'icon', 'image')).lower()
+        if c.is_pfsense_node(n):
+            with self.lock(uid):
                 c.apply_pfsense_ssh({'nodes': [n]})
-                if n['config']['status'] not in ('ok', 'partial'):
-                    raise RuntimeError('pfSense SSH chưa sẵn sàng; kiểm tra mapping / đăng nhập')
-            else:
-                if 'vpc' in kind:
+            if n['config']['status'] not in ('ok', 'partial'):
+                raise RuntimeError('pfSense SSH chưa sẵn sàng; kiểm tra mapping / đăng nhập')
+        else:
+            if 'vpc' in kind:
+                with self.lock(uid):
+                    self.drop_console(uid)
                     commands = c.vpc_commands(self.host, n['console_port'], probe_gateway=True)
-                elif any(x in kind for x in ('iol', 'ios', 'vios', 'viosl2', 'dynamips', 'c7200', 'c3725', 'c2691')):
-                    commands = c.console_commands(self.host, n['console_port'])
-                else:
-                    raise RuntimeError('Chưa có collector cấu hình cho loại thiết bị này')
-                n['config'] = {'status': 'ok', 'commands': commands, 'error': None}
-                c.enrich_nodes([n])
-                n['device_interfaces'] = c.build_device_interfaces(n)
-            converted = flatten(c.build_manual_format(raw))
-            obj = next(x for x in converted if x['name'] == device['name'])
-            obj['type'] = device['type']
-            return obj
+            elif any(x in kind for x in ('iol', 'ios', 'vios', 'viosl2', 'dynamips', 'c7200', 'c3725', 'c2691')):
+                commands = c.console_commands(self.host, n['console_port'],
+                                              command_runner=lambda cmd: self._config_command(device, cmd))
+            else:
+                raise RuntimeError('Chưa có collector cấu hình cho loại thiết bị này')
+            n['config'] = {'status': 'ok', 'commands': commands, 'error': None}
+            c.enrich_nodes([n])
+            n['device_interfaces'] = c.build_device_interfaces(n)
+        converted = flatten(c.build_manual_format(raw))
+        obj = next(x for x in converted if x['name'] == device['name'])
+        obj['type'] = device['type']
+        return obj
 
     def close(self):
+        self.closed.set()
         self.inventory_pool.shutdown(wait=False, cancel_futures=True)
         self.session.close()
         for uid in list(self.consoles):

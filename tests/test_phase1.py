@@ -32,6 +32,30 @@ def has_rule(report,id,status,device=None):
                for c in report['checks'])
 
 class Phase1Test(unittest.TestCase):
+    def test_unknown_vpc_is_medium_warning_even_without_cli_config(self):
+        baseline = {'nodes': [{'id': 'r1', 'name': 'R1'}]}
+        actual = copy.deepcopy(baseline)
+        actual['nodes'].append({'id': 'end_devices', 'hosts': [{'name': 'VPC_DEMO', 'status': 'up'}]})
+        report = NetworkRuleEngine(ROOT/'rules/rules.json').evaluate(baseline, actual, [],
+            baseline_name='baseline.json', actual_name='live_actual.json')
+        finding = next(r for r in report['findings'] if r['rule_id'] == 'NET-NODE-002')
+        self.assertEqual((finding['device'], finding['severity'], finding['field']), ('VPC_DEMO', 'medium', 'host'))
+        self.assertFalse(any(r['device'] == 'end_devices' for r in report['checks'] if r['rule_id'] == 'NET-NODE-002'))
+
+    def test_new_router_remains_informational_for_this_case(self):
+        actual = copy.deepcopy(BASE)
+        actual['nodes'].append({'id': 'router_demo', 'name': 'Router_DEMO', 'interfaces': []})
+        _, report = checks_for(actual)
+        self.assertTrue(has_rule(report, 'NET-NODE-002', 'INFO', 'routerdemo'))
+        self.assertFalse(any(r['rule_id'] == 'NET-NODE-002' and r['device'] == 'routerdemo' for r in report['findings']))
+
+    def test_known_vpc_alias_is_not_a_stranger(self):
+        baseline = {'nodes': [{'id': 'end_devices', 'hosts': [{'name': 'IT'}]}]}
+        actual = {'nodes': [{'id': 'end_devices', 'hosts': [{'name': 'VPC_IT'}]}]}
+        report = NetworkRuleEngine(ROOT/'rules/rules.json').evaluate(baseline, actual, [],
+            baseline_name='baseline.json', actual_name='live_actual.json')
+        self.assertFalse(any(r['rule_id'] == 'NET-NODE-002' for r in report['findings']))
+
     def test_catalog_2000_ids_old_preserved(self):
         import hashlib
         cat=json.loads((ROOT/'rules'/'catalog_2000.json').read_text(encoding='utf-8'))['rules']

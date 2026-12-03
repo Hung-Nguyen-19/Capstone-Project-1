@@ -17,7 +17,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from .observations import apply_port_evidence, merge_port
+from .observations import CollectionDeferred, apply_port_evidence, merge_port
 from .notifications import AlertNotifier
 
 DEFAULTS = {'enabled': True, 'power_interval': 10, 'status_interval': 10, 'topology_interval': 30,
@@ -46,7 +46,15 @@ def atomic(path, data):
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     try:
         temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-        os.replace(temp, path)
+        for attempt in range(5):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                # A Windows reader may briefly prevent an atomic replacement.
+                time.sleep(.025 * (attempt + 1))
     finally:
         temp.unlink(missing_ok=True)
 
@@ -260,9 +268,9 @@ class LiveMonitor:
         self.configs = ThreadPoolExecutor(max_workers=int(self.settings['config_workers']), thread_name_prefix='config')
         self.auto_collector = None
 
-    def event(self, kind, device, message, severity='info'):
+    def event(self, kind, device, message, severity='info', **details):
         self.events.append({'event_id': uuid.uuid4().hex, 'event_type': kind, 'device': device,
-                            'message': message, 'severity': severity, 'created_at_utc': utc(), 'state': 'EVENT'})
+                            'message': message, 'severity': severity, 'created_at_utc': utc(), 'state': 'EVENT', **details})
         self.events = self.events[-500:]
         atomic(self.root / 'json/live_events.json', self.events)
 
@@ -286,8 +294,11 @@ class LiveMonitor:
                         'next_config': now if not seed else now + self.settings['full_config_interval'],
                         'power': item.get('power_status', 'unknown'), 'probe': {}, 'probe_at': 0,
                         'failures': 0, 'gateway_failures': 0, 'last_status': None, 'last_ports': {}}
+                    self.records[uid].update(power_generation=0, recovery_pending=False, next_probe=0,
+                                             probe_attempt_at=0, probe_error=None)
                     if is_new:
-                        self.event('DEVICE_ADDED', item['name'], 'Phát hiện thiết bị mới trong lab EVE: ' + item['name'])
+                        self.event('DEVICE_ADDED', item['name'], 'Phát hiện thiết bị mới trong lab EVE: ' + item['name'],
+                                   baseline_check_pending=item.get('type') == 'host')
                 elif self.inventory.get(uid, {}).get('name') not in (None, item['name']):
                     self.event('DEVICE_RENAMED', item['name'], 'Thiết bị đã đổi tên trên EVE')
                 old_ports = self.inventory.get(uid, {}).get('interfaces')
@@ -331,25 +342,38 @@ class LiveMonitor:
                 previous = record['power']
                 record['power'] = powers.get(uid, 'unknown')
                 if record['power'] != previous:
+                    record['power_generation'] = record.get('power_generation', 0) + 1
                     self.observation_revision += 1
                     record['probe'] = {}
                     record['probe_at'] = 0
                     record['failures'] = record['gateway_failures'] = 0
+                    record['next_probe'] = 0
+                    record['probe_attempt_at'] = 0
+                    record['probe_error'] = None
+                    record['recovery_pending'] = record['power'] == 'up'
                     if record['power'] == 'up':
                         record['next_config'] = time.time()
 
-    def apply_probe(self, uid, result, now=None):
+    def apply_probe(self, uid, result, now=None, generation=None):
         if result is None:
             return
         with self.lock:
             if uid not in self.records:
                 return
             r = self.records[uid]
-            if r['power'] != 'up':
+            if r['power'] != 'up' or (generation is not None and generation != r.get('power_generation', 0)):
                 return  # a late probe cannot revive a powered-off node
+            at = time.time() if now is None else now
+            r['probe_attempt_at'] = at
+            if result.get('reachable') is None and not result.get('ports'):
+                r['probe_error'] = result.get('reason') or 'No usable port response'
+                r['next_probe'] = at + min(5, self.settings['status_interval'])
+                return  # A failed attempt must not refresh the last valid observation.
+            r['probe_error'] = None
             r['probe'] = result
             self.observation_revision += 1
-            r['probe_at'] = time.time() if now is None else now
+            r['probe_at'] = at
+            r['next_probe'] = at + self.settings['status_interval']
             r['failures'] = r['failures'] + 1 if result.get('reachable') is False else 0
             gateway = result.get('gateway_probe', {}).get('status')
             r['gateway_failures'] = r['gateway_failures'] + 1 if gateway == 'unreachable' else 0
@@ -466,6 +490,8 @@ class LiveMonitor:
                  interfaces=ports, config_status=r['config_status'], config_error=r.get('config_error'),
                  config_updated_at=r['config_updated_at'], new_device=bool(r['born'] and now-r['born'] < self.settings['new_device_window']),
                  live_last_checked= datetime.fromtimestamp(r['probe_at'], timezone.utc).isoformat() if r['probe_at'] else None)
+        d['live_last_attempt'] = datetime.fromtimestamp(r['probe_attempt_at'], timezone.utc).isoformat() if r.get('probe_attempt_at') else None
+        d['live_probe_error'] = r.get('probe_error')
         d['config_stale'] = config_stale
         if config_stale:
             d['collection_status'] = 'failed'
@@ -540,37 +566,55 @@ class LiveMonitor:
             return {'status': 'queued', 'device': self.inventory[uid]['name']}
 
     def _probe_job(self, uid, item):
+        started = time.monotonic()
         try:
             # Give the adapter both the EVE inventory and the last saved
             # per-device config.  VPCS may not print GATEWAY reliably on every
             # console, so the saved gateway is a safe probe target fallback.
             with self.lock:
                 saved = copy.deepcopy(self.records.get(uid, {}).get('config') or {})
+                generation = self.records.get(uid, {}).get('power_generation', 0)
             probe_item = {**copy.deepcopy(item), **saved}
-            self.apply_probe(uid, self.adapter.probe(probe_item))
+            result = self.adapter.probe(probe_item)
+            if result is None:
+                with self.lock:
+                    if uid in self.records:
+                        self.records[uid]['next_probe'] = time.time() + .25
+            else:
+                self.apply_probe(uid, result, generation=generation)
+                count = len(result.get('ports') or {})
+                outcome = f'{count} ports read' if count else result.get('reason', 'No port response')
+                print(f"[PORT] {datetime.now().astimezone().strftime('%H:%M:%S')} | {item['name']}: {outcome} | {time.monotonic()-started:.1f}s")
         finally:
             with self.lock:
                 self.pending_probes.discard(uid)
 
     def _config_job(self, uid, item):
         try:
+            if not self._collection_allowed(item):
+                return
             result = self.adapter.collect_config(item)
             with self.lock:
-                if uid in self.records:
+                if self._collection_allowed(item):
                     r = self.records[uid]
                     r['config'] = result
                     r['config_status'] = 'ready'
                     r['config_error'] = None
                     r['config_updated_at'] = utc()
+                    r['recovery_pending'] = False
                     self.config_revision += 1
                     self.config_cache[uid] = {'config': result, 'updated_at': r['config_updated_at']}
                     atomic(self.root / 'json/live_configs.json', self.config_cache)
                     if self.settings.get('merge_full_snapshot'):
                         self._merge_current_snapshot()
                     self.event('CONFIG_UPDATED', item['name'], 'Đã cập nhật cấu hình riêng thiết bị')
+        except CollectionDeferred:
+            with self.lock:
+                if self._collection_allowed(item):
+                    self.records[uid]['config_status'] = 'deferred'
         except Exception as exc:
             with self.lock:
-                if uid in self.records:
+                if self._collection_allowed(item):
                     r = self.records[uid]
                     r['config_status'] = 'waiting'
                     r['config_error'] = str(exc)[:180]
@@ -580,7 +624,10 @@ class LiveMonitor:
                 if uid in self.records:
                     r = self.records[uid]
                     early = bool(r['born'] and time.time()-r['born'] < self.settings['new_device_window'])
-                    r['next_config'] = time.time() + (self.settings['new_device_retry'] if early else self.settings['full_config_interval'])
+                    same_generation = item.get('_power_generation', r.get('power_generation', 0)) == r.get('power_generation', 0)
+                    if same_generation:
+                        delay = 0 if r['config_status'] == 'deferred' else self.settings['retry_after_error'] if r['config_status'] == 'waiting' else self.settings['new_device_retry'] if early else self.settings['full_config_interval']
+                        r['next_config'] = time.time() + delay
                     if uid in self.config_requests:
                         r['next_config'] = 0
 
@@ -629,19 +676,54 @@ class LiveMonitor:
                     if not self.power_error:
                         self.event('SOURCE_LOST', 'EVE-NG', 'Không đọc được nguồn giám sát EVE; không kết luận thiết bị đã tắt', 'warning')
                     self.power_error = 'Không đọc được EVE: ' + type(exc).__name__ + ((': ' + str(exc)) if str(exc) else '')
-            with self.lock:
-                # Bounded submissions; no accumulated queue when devices are slow.
-                for uid in sorted(self.inventory, key=lambda x: self.records[x]['probe_at']):
-                    item = self.inventory[uid]
-                    r = self.records[uid]
-                    if (
-                        r['power'] == 'up'
-                        and uid not in self.pending_probes
-                        and time.time() - r['probe_at'] >= self.settings['status_interval']
-                    ):
-                        self.pending_probes.add(uid)
-                        self.probes.submit(self._probe_job, uid, copy.deepcopy(item))
             self.stop_event.wait(max(.1, self.settings['power_interval']-(time.monotonic()-started)))
+
+    def _collection_allowed(self, device):
+        with self.lock:
+            record = self.records.get(device['uid'])
+            return bool(record and record['power'] == 'up' and not self.stop_event.is_set()
+                        and device.get('_power_generation', record.get('power_generation', 0)) == record.get('power_generation', 0))
+
+    def _config_port_observation(self, device, result):
+        self.apply_probe(device['uid'], result, generation=device.get('_power_generation'))
+
+    def _should_yield_config(self, device):
+        priority, now = device.get('_config_priority', 2), time.time()
+        with self.lock:
+            for uid, r in self.records.items():
+                if uid == device['uid'] or r['power'] != 'up' or uid in self.pending_configs:
+                    continue
+                if r.get('next_config', 0) > now and uid not in self.config_requests:
+                    continue
+                new = bool(r.get('born') and now - r['born'] < self.settings['new_device_window'])
+                other = 0 if r.get('recovery_pending') or uid in self.config_requests else 1 if new else 2
+                if other < priority:
+                    return True
+        return False
+
+    def _dispatch_probes(self):
+        with self.lock:
+            now = time.time()
+            ordered = sorted(self.inventory, key=lambda uid: (
+                0 if self.records[uid].get('recovery_pending') else
+                2 if self.records[uid].get('born') and now - self.records[uid]['born'] < self.settings['new_device_window'] else 1,
+                self.records[uid]['probe_at']))
+            for uid in ordered:
+                if len(self.pending_probes) >= int(self.settings['probe_workers']):
+                    break
+                r = self.records[uid]
+                if r['power'] != 'up' or uid in self.pending_probes or now < r.get('next_probe', 0):
+                    continue
+                self.pending_probes.add(uid)
+                self.probes.submit(self._probe_job, uid, copy.deepcopy(self.inventory[uid]))
+
+    def _probe_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                self._dispatch_probes()
+            except Exception as exc:
+                logging.getLogger('toponetai.live').error('Probe scheduling failed: %s', type(exc).__name__)
+            self.stop_event.wait(.25)
 
     def live_status(self):
         """Public status-loop entry point; uses the shared EVE adapter."""
@@ -717,26 +799,29 @@ class LiveMonitor:
                         if force_full:
                             print(f"[CONFIG] {datetime.now().astimezone().strftime('%H:%M:%S')} | Starting full configuration collection")
                         summary = collector.auto_collect(force_full=force_full)
-                        with self.lock:
-                            self.full_config_rounds += 1
-                            self.last_full_config = time.time()
-                            self.full_config_error = ''
-                        if summary['requested'] or force_full:
-                            if force_full:
-                                print(f"[CONFIG] {datetime.now().astimezone().strftime('%H:%M:%S')} | Full collection finished: {summary['completed']}/{summary['requested']} devices, {summary['failed']} failed | next in {self.settings['full_config_interval']}s")
+                        if force_full:
+                            next_full = float('inf')
+                        if summary['round_finished']:
+                            with self.lock:
+                                self.full_config_rounds += 1
+                                self.last_full_config = time.time()
+                                self.full_config_error = ''
+                            next_full = time.time() + self.settings['full_config_interval']
+                        if summary['requested'] or summary['round_finished']:
+                            if summary['round_finished']:
+                                totals = summary['round_counts']
+                                print(f"[CONFIG] {datetime.now().astimezone().strftime('%H:%M:%S')} | Full collection finished: {totals['completed']}/{totals['requested']} devices, {totals['failed']} failed | next in {self.settings['full_config_interval']}s")
                             self.event('CONFIG_ROUND_COMPLETED', 'EVE-NG',
                                        f"Đã thu cấu hình {summary['completed']}/{summary['requested']} thiết bị"
-                                       + (' (đầy đủ)' if force_full else ' (ưu tiên mới/yêu cầu)'),
+                                       + (' (đợt đầy đủ kết thúc)' if summary['round_finished'] else ' (nhóm thiết bị)'),
                                        'warning' if summary['failed'] else 'info')
-                        if force_full:
-                            next_full = time.time() + self.settings['full_config_interval']
             except Exception as exc:
                 print(f"[CONFIG][ERROR] {datetime.now().astimezone().strftime('%H:%M:%S')} | Full configuration collection failed: {type(exc).__name__}: {exc}")
                 with self.lock:
                     self.full_config_error = f'{type(exc).__name__}: {exc}'
                     self.topology_error = 'Thu cấu hình tự động chưa thành công: ' + self.full_config_error
                 # Do not tight-loop against EVE when a device/API is unavailable.
-                next_full = max(next_full, time.time() + self.settings['retry_after_error'])
+                next_full = time.time() + self.settings['retry_after_error']
             self.stop_event.wait(max(.5, min(2.0, 1 - (time.monotonic() - started))))
 
     def evaluate_once(self):
@@ -746,6 +831,7 @@ class LiveMonitor:
         from .database import IncidentDatabase
         from .incident_manager import apply_scan
         from .monitor import freshness, make_view
+        from comparator.normalizer import node_id
 
         baseline_path = self.root / 'json/baseline.json'
         with self.lock:
@@ -759,13 +845,20 @@ class LiveMonitor:
                          baseline_path.stat().st_mtime_ns, repr(states), data['monitor']['state'])
             if not devices or signature == self.evaluated_signature:
                 return None
+            present = {node_id(d['name']) for d in devices}
+            removed_hosts = [r['device'] for r in (self.incident_view or {}).get('incidents', [])
+                             if r.get('rule_id') == 'NET-NODE-002' and r.get('field') == 'host'
+                             and r.get('state') != 'RESOLVED' and node_id(r['device']) not in present]
+            if self.topology_error or data['monitor']['state'] != 'live':
+                removed_hosts = []
         baseline = read_json(baseline_path)
         if not baseline.get('nodes'):
             raise ValueError('Baseline is missing or invalid; no incidents were changed')
         actual = manual_document(devices)
         result = NetworkRuleEngine(self.root / 'rules/rules.json').evaluate(
             baseline, actual, compare_json(baseline, actual),
-            baseline_name=str(baseline_path), actual_name=str(self.root / 'json/live_actual.json'))
+            baseline_name=str(baseline_path), actual_name=str(self.root / 'json/live_actual.json'),
+            removed_end_devices=removed_hosts)
         # A lifecycle database for live evidence is separate from the legacy
         # manual/offline incidents database. No old incidents are deleted.
         health = freshness(result)
@@ -803,8 +896,11 @@ class LiveMonitor:
         if self.adapter is None:
             from .live_eve import EveAdapter
             self.adapter = EveAdapter(self.settings)
+        self.adapter.port_observer = self._config_port_observation
+        self.adapter.collection_allowed = self._collection_allowed
+        self.adapter.collection_yield = self._should_yield_config
         self.notifier.start()
-        for fn in (self._inventory_loop, self.live_status, self._schedule_loop,
+        for fn in (self._inventory_loop, self.live_status, self._probe_loop, self._schedule_loop,
                    self._auto_collect_loop, self._rules_loop):
             t = threading.Thread(target=fn, name=fn.__name__, daemon=True)
             t.start()

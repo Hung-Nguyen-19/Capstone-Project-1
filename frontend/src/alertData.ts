@@ -48,10 +48,10 @@ const notificationSeverities: Record<string, number> = {
   WARNING: 1, WARN: 1, MEDIUM: 2, HIGH: 3, ERROR: 3, CRITICAL: 4, FATAL: 4,
 }
 const routineEvents = new Set([
-  'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_ADDED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
-  'DEVICE_UP', 'PORT_UP', 'LINK_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'RECOVERED', 'OBSERVED', 'ONGOING',
+  'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
+  'DEVICE_UP', 'PORT_UP', 'LINK_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'RECOVERED', 'OBSERVED', 'ONGOING', 'ESCALATED',
 ])
-const importantEvents = new Set(['DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'DEVICE_REMOVED', 'SOURCE_LOST'])
+const importantEvents = new Set(['DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'DEVICE_ADDED', 'DEVICE_REMOVED', 'SOURCE_LOST'])
 const healthyStates = new Set(['PASS', 'OK', 'NORMAL', 'UP', 'RESOLVED', 'RECOVERED', 'INFO'])
 const failedStates = new Set(['FAIL', 'FAILED', 'ERROR', 'DOWN'])
 const normalized = (value: unknown) => String(value || '').trim().toUpperCase()
@@ -63,6 +63,7 @@ function notificationPriority(record: AlertRecord): number {
   const type = normalized(record.event_type)
   const state = normalized(record.state)
   const status = normalized(record.status || record.detail?.status)
+  if (type === 'DEVICE_ADDED' && record.baseline_check_pending) return 0
   if (routineEvents.has(type) || healthyStates.has(state) || healthyStates.has(status)) return 0
   const severity = normalized(record.severity || record.detail?.severity || record.detail?.to)
   const priority = notificationSeverities[severity] || 0
@@ -104,57 +105,48 @@ export function alertEntries(snapshot: AlertRecord): AlertEntry[] {
   return entries.sort((a, b) => (parseTimestamp(b.timestamp)?.getTime() || 0) - (parseTimestamp(a.timestamp)?.getTime() || 0))
 }
 
+// "New" describes a detection event, not an incident whose database state
+// happened to remain NEW after yesterday's scan.
+export function newAlertEntries(snapshot: AlertRecord): AlertEntry[] {
+  const incidents = snapshot.incidents?.incidents || []
+  const openings = snapshot.incidents?.new_events ??
+    (snapshot.incidents?.recent_events || []).filter((event: AlertRecord) => ['NEW', 'REOPENED'].includes(event.event_type))
+  const entries = (snapshot.live_events || [])
+    .filter((event: AlertRecord) => shouldNotifyAlert(event))
+    .map((event: AlertRecord) => eventEntry(event)) as AlertEntry[]
+  for (const event of openings) {
+    const incident = incidents.find((item: AlertRecord) => item.incident_id === event.incident_id) || {}
+    const detail = event.detail || {}
+    const record = { ...incident, ...event, state: event.event_type,
+      severity: detail.severity || incident.severity,
+      message: detail.message || incident.message || event.message }
+    if (!shouldNotifyAlert(record)) continue
+    entries.push({ ...eventEntry(record, 'incident-new'), timestamp: event.event_at_utc, timeLabel: 'Detected' })
+  }
+  return entries.sort((a, b) => (parseTimestamp(b.timestamp)?.getTime() || 0) - (parseTimestamp(a.timestamp)?.getTime() || 0))
+}
+
 // Keep this tracker outside page components so navigation never replays alerts.
 // A first snapshot is a silent baseline; delayed history and reconnect backlogs
 // older than one minute are never presented as new real-time notifications.
 export function createAlertTracker(startedAt = Date.now()) {
   let initialized = false
-  let previousIssues = new Map<string, number>()
-  let previousIncidents = new Map<string, { state: string; priority: number }>()
   const seen = new Set<string>()
-  const lastNotified = new Map<string, number>()
   const sessionStart = Math.floor(startedAt / 1000) * 1000
   return {
     update(snapshot: AlertRecord, now = Date.now()): AlertEntry[] {
+      const openings = snapshot.incidents?.new_events ?? snapshot.incidents?.recent_events ?? []
       const events = [
         ...(snapshot.live_events || []).map((record: AlertRecord) => eventEntry(record)),
-        ...(snapshot.incidents?.recent_events || [])
-          .filter((record: AlertRecord) => ['NEW', 'REOPENED', 'ESCALATED', 'RESOLVED'].includes(record.event_type))
+        ...openings
+          .filter((record: AlertRecord) => ['NEW', 'REOPENED'].includes(record.event_type))
           .map((record: AlertRecord) => {
             const incident = (snapshot.incidents?.incidents || []).find((item: AlertRecord) => item.incident_id === record.incident_id)
             return eventEntry({ ...incident, ...record, state: record.event_type,
-              severity: record.detail?.severity || record.detail?.to || incident?.severity,
+              severity: record.detail?.severity || incident?.severity,
               message: record.detail?.message || incident?.message || record.message || record.event_type }, 'incident-event')
           }),
       ] as AlertEntry[]
-      const representedIncidents = new Set(events.filter((entry) => !seen.has(entry.id) && shouldNotifyAlert(entry.record))
-        .map(({ record }) => record.incident_id).filter(Boolean))
-      const incidents = snapshot.incidents?.incidents || []
-      const activeIssueKeys = new Set<string>(incidents.filter((record: AlertRecord) => ['NEW', 'ONGOING'].includes(record.state) && shouldNotifyAlert(record)).map(issueKey))
-      const currentIncidents = new Map<string, { state: string; priority: number }>()
-      for (const record of incidents) {
-        const id = record.incident_id || issueKey(record)
-        const priority = notificationPriority(record)
-        currentIncidents.set(id, { state: record.state, priority })
-        const previous = previousIncidents.get(id)
-        if (['NEW', 'ONGOING'].includes(record.state) && (!previous || previous.state === 'RESOLVED' || priority > previous.priority) && !representedIncidents.has(id)) {
-          events.push({ id: `incident:${id}:${record.reopen_count || 0}:${record.first_seen_utc}:${priority}`,
-            record, timestamp: previous ? (record.updated_at_utc || record.last_seen_utc) : recordTimestamp(record), timeLabel: 'Detected' })
-        }
-      }
-      const currentIssues = new Map<string, number>()
-      for (const entry of findingEntries(snapshot)) {
-        const key = issueKey(entry.record)
-        const priority = notificationPriority(entry.record)
-        if (!currentIssues.has(key) && (!previousIssues.has(key) || priority > previousIssues.get(key)!) && !activeIssueKeys.has(key)) {
-          // Findings have no persistent event ID. Notify once per appearance,
-          // or severity escalation, not on every regenerated document.
-          events.push({ ...entry, id: `finding:${key}:${entry.timestamp}:${priority}` })
-        }
-        if (!currentIssues.has(key)) currentIssues.set(key, priority)
-      }
-      previousIssues = currentIssues
-      previousIncidents = currentIncidents
       const fresh: AlertEntry[] = []
       for (const entry of events) {
         if (seen.has(entry.id)) continue
@@ -162,43 +154,11 @@ export function createAlertTracker(startedAt = Date.now()) {
         const at = parseTimestamp(entry.timestamp)?.getTime()
         if (initialized && shouldNotifyAlert(entry.record) && at !== undefined && at >= sessionStart && at >= now - 60_000 && at <= now + 5_000) {
           fresh.push(entry)
-          lastNotified.set(issueKey(entry.record), now)
         }
       }
-      // Persistent problems need reminders even though repeated evaluation is
-      // not a new incident. Require a live source and still-valid evidence.
-      const active = [
-        ...incidents.filter((record: AlertRecord) => ['NEW', 'ONGOING'].includes(record.state)).map((record: AlertRecord) => ({
-          id: `incident:${record.incident_id || issueKey(record)}`, record,
-          timestamp: record.last_seen_utc || recordTimestamp(record), timeLabel: 'Last confirmed' as const,
-        })),
-        ...findingEntries(snapshot).filter(({ record }) => !activeIssueKeys.has(issueKey(record))).map((entry) => ({
-          ...entry, timestamp: snapshot.live_findings?.generated_at_utc || snapshot.findings?.generated_at_utc || entry.timestamp,
-          timeLabel: 'Last confirmed' as const,
-        })),
-      ]
-      const activeKeys = new Set<string>()
-      for (const entry of active) {
-        if (!shouldNotifyAlert(entry.record)) continue
-        const key = issueKey(entry.record)
-        activeKeys.add(key)
-        const previous = lastNotified.get(key)
-        if (previous === undefined) { lastNotified.set(key, now); continue }
-        const priority = notificationPriority(entry.record)
-        const interval = priority >= 3 ? 60_000 : 120_000
-        const confirmed = parseTimestamp(entry.timestamp)?.getTime()
-        const maxAge = Math.max(60_000, Number(snapshot.monitor?.full_config_interval || 180) * 2000)
-        if (initialized && snapshot.monitor?.state === 'live' && snapshot.incidents?.monitor?.safe_to_process !== false &&
-            confirmed !== undefined && confirmed <= now + 5_000 && confirmed >= now - maxAge && now - previous >= interval) {
-          fresh.push({ ...entry, id: `reminder:${key}:${now}`, notificationKind: 'reminder' })
-          lastNotified.set(key, now)
-        }
-      }
-      for (const key of lastNotified.keys()) if (!activeKeys.has(key)) lastNotified.delete(key)
       initialized = true
       while (seen.size > 4000) seen.delete(seen.values().next().value!)
       return fresh.sort((a, b) => notificationPriority(b.record) - notificationPriority(a.record) ||
-        Number(a.notificationKind === 'reminder') - Number(b.notificationKind === 'reminder') ||
         parseTimestamp(b.timestamp)!.getTime() - parseTimestamp(a.timestamp)!.getTime())
     },
   }
@@ -218,12 +178,14 @@ export function createNotificationFeedTracker(startedAt = Date.now()) {
         if (!entry.id || seen.has(entry.id)) continue
         seen.add(entry.id)
         const emitted = parseTimestamp(entry.emitted_at_utc)?.getTime()
-        if (initialized && emitted !== undefined && emitted >= startedAt && emitted >= now - 60_000 && emitted <= now + 5_000) incoming.push(entry)
+        const detected = parseTimestamp(entry.timestamp)?.getTime()
+        if (initialized && entry.notificationKind !== 'reminder' && shouldNotifyAlert(entry.record) &&
+            emitted !== undefined && emitted >= startedAt && emitted >= now - 60_000 && emitted <= now + 5_000 &&
+            detected !== undefined && detected >= now - 60_000 && detected <= now + 5_000) incoming.push(entry)
       }
       initialized = true
       while (seen.size > 2000) seen.delete(seen.values().next().value!)
       return incoming.sort((a, b) => (b.priority || 0) - (a.priority || 0) ||
-        Number(a.notificationKind === 'reminder') - Number(b.notificationKind === 'reminder') ||
         (parseTimestamp(b.emitted_at_utc)?.getTime() || 0) - (parseTimestamp(a.emitted_at_utc)?.getTime() || 0))
     },
   }

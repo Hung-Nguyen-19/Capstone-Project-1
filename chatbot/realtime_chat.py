@@ -16,7 +16,8 @@ PORT_FIELDS = ("name", "device_interface", "status", "connected_to", "vlan_id", 
 ISSUE_WORDS = ("lỗi", "sự cố", "cảnh báo", "bất thường", "hỏng", "không hoạt động",
                "mất kết nối", "nguyên nhân", "chẩn đoán", "sai", "lệch", "vấn đề",
                "trạng thái", "tình trạng", "ổn không", "fault", "incident", "finding",
-               "alert", "warning", "fail", "down", "problem", "issue", "status", "health")
+               "alert", "warning", "fail", "down", "problem", "issue", "status", "health",
+               "thiết bị lạ", "end device lạ", "vpc lạ", "không có trong baseline")
 BASELINE_WORDS = ("baseline", "kỳ vọng", "mong muốn", "đúng thiết kế", "so sánh",
                   "sai cấu hình", "lệch cấu hình", "expected", "compare", "drift")
 HISTORY_WORDS = ("lịch sử", "đã khắc phục", "đã giải quyết", "resolved", "history")
@@ -229,7 +230,9 @@ def build_answer_context(root: Path, query: str, live=None, history=None, *, now
     return context, sources, rag_hits
 
 
-def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None):
+def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None, provider='openai'):
+    if provider not in ('openai', 'qwen'):
+        raise ValueError('provider must be openai or qwen')
     context = build_live_context(root, live)
     sources = {"configuration": context["configuration"]["freshness"],
                "status": context["eve_observations"]["freshness"],
@@ -242,13 +245,14 @@ def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None
     if not query.strip():
         return result("Hãy nhập câu hỏi về cấu hình hoặc trạng thái mạng hiện tại.", "empty", {})
     if use_llm is False:
-        return result("Chưa gọi OpenAI vì yêu cầu đặt use_llm=false.", "llm_disabled", {"status": "disabled"})
+        return result('Chưa gọi model vì yêu cầu đặt use_llm=false.', 'llm_disabled', {'status': 'disabled'})
     context, sources, rag_hits = build_answer_context(root, query, live, history, base_context=context)
     if not context["configuration"]["nodes"] and not context["eve_observations"]["devices"] and not rag_hits:
         return result("Chưa có cấu hình Auto_Collect hoặc quan sát EVE để trả lời. Kiểm tra collector.", "missing_live_data", {"status": "missing_data"})
-    text, meta = call_llm(query, json.dumps(context, ensure_ascii=False), history=history, root=root)
+    text, meta = call_llm(query, json.dumps(context, ensure_ascii=False), history=history, root=root, provider=provider)
     if not text:
-        answer = "Không gọi được OpenAI GPT-6.2 Sol. " + meta.get("error", "Xem lỗi tại terminal chạy app.py.")
+        label = 'Qwen' if provider == 'qwen' else 'OpenAI GPT-6.2 Sol'
+        answer = f'Không gọi được {label}. ' + meta.get('error', 'Xem lỗi tại terminal chạy app.py.')
         if meta.get('hint'):
             answer += '\n\n' + meta['hint']
         return result(answer, "llm_error", meta)
@@ -261,5 +265,6 @@ def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None
         warnings.append("Câu trả lời bị giới hạn độ dài")
     if warnings:
         text = "⚠ " + "; ".join(warnings) + ".\n\n" + text
-    return result(text, "live:openai:gpt-6.2-sol", meta)
+    model = meta.get('model') or ('toponetai-qwen' if provider == 'qwen' else 'gpt-6.2-sol')
+    return result(text, f'live:{provider}:{model}', meta)
 

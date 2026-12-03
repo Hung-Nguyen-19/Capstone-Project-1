@@ -1,6 +1,10 @@
 """Merge interface evidence without reviving flags from an older observation."""
 import copy
 
+
+class CollectionDeferred(Exception):
+    """Yield a configuration slot at a command boundary to more urgent work."""
+
 PORT_STATE_FIELDS = ('status', 'admin_status', 'oper_status', 'protocol_status', 'shutdown', 'raw_status')
 
 

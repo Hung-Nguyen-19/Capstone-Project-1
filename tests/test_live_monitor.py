@@ -211,7 +211,7 @@ class AdapterTests(unittest.TestCase):
             '/nodes/1/interfaces': {'ethernet': {'0':{'name':'e0/0','network_id':1}, '1':{'name':'e0/1','network_id':0}}},
             '/nodes/2/interfaces': {'ethernet': {'0':{'name':'eth0','network_id':1}}},
             '/networks': {'1':{'id':1,'name':'LAN','type':'bridge'}}}
-        adapter.request = lambda path: copy.deepcopy(data[path])
+        adapter.request = lambda path, **kwargs: copy.deepcopy(data[path])
         inventory = adapter.inventory()
         self.assertEqual(len(inventory), 2)
         rows = list(inventory.values())

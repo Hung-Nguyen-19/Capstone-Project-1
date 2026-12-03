@@ -24,14 +24,38 @@ dashboard. That legacy command is still kept as a parser/collector library
 for compatibility, but the dashboard now calls configuration collection from
 `monitoring/auto_collect.py` through the same `EveAdapter` session.
 
-- EVE node power state: every 10 seconds by default.
-- Device/port probes: every 10 seconds by default.
+- EVE node power state: every `power_interval` seconds (currently 20).
+- Device/port probes: a separate scheduler uses `status_interval` (currently 20 seconds after the previous successful read). A busy console is retried quickly; a failed read retries within five seconds without refreshing the last valid observation.
 - EVE inventory/topology and new-device detection: every 30 seconds by default.
-- Full configuration: every 5 minutes, with up to four devices collected concurrently.
+- Full configuration: `full_config_interval` after a full round finishes (currently 180 seconds). Normal config jobs leave one of the four slots available for recovered/new nodes.
 - A newly discovered node is rendered immediately and its configuration is retried every 20 seconds for the first two minutes.
 - `POST /api/devices/refresh-config` queues a read-only collection for one discovered device.
 - The auto-collection loop continues until `Ctrl+C`; it waits between rounds so
   it does not continuously overload EVE or device consoles.
+
+Priority order is EVE power polling, recovered-node work, regular interface
+probes, newly discovered nodes, then full configuration. A stopped node is not
+queried for configuration. Power-generation checks discard results started
+before a stop/restart. IOS configuration collection shares the same console
+with probes, releases its lock after each command, and yields to waiting
+probes before the next command. Its first interface table is published without
+waiting for the remaining configuration commands. Commands already running
+are allowed to finish; a lower priority IOS config job then defers its slot if
+a recovered/new node is waiting and can restart after that urgent work.
+Network timeouts and device boot time still add latency.
+`live_last_checked` is the last usable probe, while `live_last_attempt` and
+`live_probe_error` expose failed attempts. `[PORT]` terminal lines report actual
+probe results, separately from `[LIVE]` power polling.
+
+Unknown VPC/end devices in `end_devices.hosts` trigger NET-NODE-002 as a medium
+warning when their normalized identity is absent from the baseline. No CLI
+configuration is required. This creates a NEW incident shared by the Alerts
+tab, popup feed, and Telegram; repeated observations stay silent. Known aliases
+such as IT/VPC_IT are compared consistently. The host DEVICE_ADDED log waits for
+this baseline check instead of generating a duplicate push. Confirmed removal
+from live inventory or explicit approval in the baseline resolves the incident;
+reappearance outside the baseline reopens it. New router/switch nodes retain
+their informational rule result for this case.
 
 The three Python modules have separate responsibilities but share one live
 service:
@@ -61,10 +85,13 @@ Use a dedicated EVE account for the monitor when possible. EVE-NG may invalidate
 
 `notifications.py` creates a single notification feed for dashboard popups and
 Telegram. It runs in the backend every second, so Telegram does not depend on
-an open browser. New/reopened/escalated problems notify once; ongoing high or
-critical problems remind after 60 seconds, warning/medium after 120 seconds.
-Routine collection updates and recovery chatter stay silent. Initial history,
-stale confirmations and a stale monitoring source do not produce reminders.
+an open browser. Newly detected or reopened problems notify once.
+Events from the same device within five seconds are grouped into one notice;
+dependent port alarms after a device outage are suppressed for one minute.
+Ongoing observations and routine collection updates stay silent. Detection
+timestamps older than one minute, initial history, and stale monitoring data
+are not pushed to either channel. The Alerts tab's New detections filter uses
+the event log instead of the incident's persistent NEW state.
 
 Set `TELEGRAM_ENABLED=true`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_CHAT_ID` in the
 project `.env`. The chat ID identifies the recipient/group, not the bot. Send

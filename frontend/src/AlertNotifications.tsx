@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, Clock3, ShieldAlert, X } from 'lucide-react'
-import { AlertEntry, AlertRecord, createNotificationFeedTracker, formatVietnamTime, parseTimestamp } from './alertData'
+import { ShieldAlert, X } from 'lucide-react'
+import { AlertEntry, AlertRecord, createNotificationFeedTracker } from './alertData'
 
 type Toast = AlertEntry & { expiresAt: number }
 const DURATION = 12_000
@@ -12,12 +12,13 @@ function AlertToast({ toast, onDismiss, onView }: { toast: Toast; onDismiss: (id
     return () => clearTimeout(timer)
   }, [toast.id, toast.expiresAt, onDismiss])
   const severity = String(toast.record.severity || 'info').toLowerCase()
-  return <article className={`alert-toast toast-${severity}`}>
-    <div className="toast-heading"><ShieldAlert size={17} /><span>{toast.notificationKind === 'reminder' ? 'Ongoing alert · reminder' : 'New alert'}</span><b>{severity}</b><button className="icon-button" aria-label="Dismiss notification" onClick={() => onDismiss(toast.id)}><X size={15} /></button></div>
+  const open = () => { onView(toast); onDismiss(toast.id) }
+  return <article className={`alert-toast toast-${severity}`} role="button" tabIndex={0}
+    aria-label={`View alert details for ${toast.record.device || 'Network scope'}`} onClick={open}
+    onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open() } }}>
+    <div className="toast-heading"><ShieldAlert size={17} /><span>New alert</span><b>{severity}</b><button className="icon-button" aria-label="Dismiss notification" onClick={(event) => { event.stopPropagation(); onDismiss(toast.id) }}><X size={15} /></button></div>
     <strong className="toast-device">{toast.record.device || 'Network scope'}</strong>
-    <p className="toast-message">{toast.record.message || toast.record.field || toast.record.event_type || 'New observation'}</p>
-    <div className="toast-time"><Clock3 size={13} />{toast.notificationKind === 'reminder' && <span>Last confirmed</span>}<time dateTime={parseTimestamp(toast.timestamp)?.toISOString()}>{formatVietnamTime(toast.timestamp)}</time><span>UTC+7</span></div>
-    <button className="text-button toast-view" onClick={() => { onView(toast); onDismiss(toast.id) }}>View details <ArrowUpRight size={14} /></button>
+    <p className="toast-message" title={String(toast.record.message || toast.record.field || '')}>{toast.record.message || toast.record.field || toast.record.event_type || 'New observation'}</p>
     <span className="toast-lifetime" aria-hidden="true" />
   </article>
 }

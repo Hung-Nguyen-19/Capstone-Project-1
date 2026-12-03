@@ -1,4 +1,4 @@
-"""OpenAI GPT-6.2 Sol client exports."""
+"""OpenAI and fine-tuned Qwen client exports."""
 from __future__ import annotations
 
 from dashboard.llm_client import (

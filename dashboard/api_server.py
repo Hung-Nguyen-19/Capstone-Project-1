@@ -54,6 +54,7 @@ def snapshot_payload() -> dict[str, Any]:
         "has_api_key": bool(llm_cfg.get("has_api_key")),
         "masked_key": llm_cfg.get("masked_key", ""),
     }
+    data['llm_providers'] = status['providers']
     return jsonable(data)
 
 
@@ -177,6 +178,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         body = index.read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        # Revalidate the shell so a reload always picks up the current hashed bundle.
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -209,6 +212,10 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/chat":
             payload = self._read_json()
+            provider = payload.get('provider', 'openai')
+            if provider not in ('openai', 'qwen'):
+                self._send_json({'error': 'provider must be openai or qwen'}, 400)
+                return
             prompt = str(payload.get("prompt") or "")
             use_llm = payload.get("use_llm")
             history = payload.get("history")
@@ -219,6 +226,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     history=history if isinstance(history, list) else None,
                     use_llm=use_llm if isinstance(use_llm, bool) else None,
                     root=PROJECT_ROOT,
+                    provider=provider,
                 )
                 safe_llm = {k: v for k, v in (result.get("llm") or {}).items() if k != "api_key"}
                 self._send_json({

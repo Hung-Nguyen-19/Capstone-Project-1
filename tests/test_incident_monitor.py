@@ -78,6 +78,16 @@ class TestIncidentMonitor(unittest.TestCase):
         self.assertEqual(self.db.counts()['events_logged'], 1)
         self.assertEqual(json.loads(self.outpath.read_text())['notifications'], [])
 
+    def test_new_detection_history_survives_many_ongoing_observations(self):
+        self.feed(doc('FAIL', -3))
+        for _ in range(105):
+            self.feed(doc('FAIL', -2))
+        self.assertEqual(self.state()['state'], 'ONGOING')
+        self.assertFalse(any(event['event_type'] == 'NEW' for event in self.db.recent_events()))
+        openings = self.db.new_events()
+        self.assertEqual([event['event_type'] for event in openings], ['NEW'])
+        self.assertEqual(openings[0]['device'], 'BO1')
+
     def test_03_ongoing_then_resolved_on_pass(self):
         self.feed(doc('FAIL',-3))
         next_result=self.feed(doc('FAIL',-2))

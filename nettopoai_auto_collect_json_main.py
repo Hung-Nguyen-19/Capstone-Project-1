@@ -166,7 +166,16 @@ def telnet_port(node):
         pass
     return None
 
-def console_commands(host, port):
+def console_commands(host, port, command_runner=None):
+    cmds = ['show ip interface brief', 'show running-config', 'show ip route',
+            'show vlan brief', 'show interfaces trunk', 'show cdp neighbors detail',
+            'show interfaces status', 'show interfaces', 'show ip ospf neighbor',
+            'show ip ospf interface brief', 'show ip route ospf', 'show ip protocols']
+    if command_runner is not None:
+        result = {cmd: command_runner(cmd) for cmd in cmds}
+        if not ('interface ' in result['show running-config'] or 'version ' in result['show running-config']):
+            raise RuntimeError('No usable running-config returned from IOS')
+        return result
     ansi = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
     def clean_ansi(s): return ansi.sub('', s).replace('\r', '')
     with Telnet(host, port, timeout=10) as tn:
@@ -197,10 +206,6 @@ def console_commands(host, port):
         command('terminal length 0', 1)
         # OSPF: thu thap bang chung ve Neighbor, Area va cac OSPF route.
         # Luu y: khong co output (do loi CLI) KHONG dong nghia Neighbor DOWN.
-        cmds = ['show running-config', 'show ip interface brief', 'show ip route',
-                'show vlan brief', 'show interfaces trunk', 'show cdp neighbors detail',
-                'show interfaces status', 'show interfaces', 'show ip ospf neighbor',
-                'show ip ospf interface brief', 'show ip route ospf', 'show ip protocols']
         result = {cmd: command(cmd, 6 if cmd == 'show interfaces' else 5 if cmd == 'show running-config' else 3) for cmd in cmds}
         rc = result['show running-config']
         if not ('interface ' in rc or 'version ' in rc):

@@ -50,23 +50,21 @@ def vietnam_time(value=None):
 
 def notification_text(notice):
     record = notice['record']
-    heading = 'NHẮC LẠI SỰ CỐ' if notice.get('notificationKind') == 'reminder' else 'CẢNH BÁO MỚI'
-    lines = ['TopoNetAI - ' + heading,
+    lines = ['TopoNetAI - CẢNH BÁO MỚI',
              'Mức độ: ' + str(record.get('severity') or 'warning').upper(),
              'Thiết bị: ' + str(record.get('device') or 'Network scope'),
              'Trạng thái: ' + str(record.get('state') or record.get('event_type') or 'FINDING'),
              'Nội dung: ' + str(record.get('message') or record.get('field') or 'Sự cố cần kiểm tra')]
+    related = record.get('related_alerts') or []
+    if len(related) > 1:
+        lines.append('Sự kiện liên quan: ' + str(len(related)))
     if record.get('rule_id'):
         lines.append('Rule: ' + str(record['rule_id']))
     if record.get('field'):
         lines.append('Trường: ' + str(record['field']))
     if record.get('incident_id'):
         lines.append('Incident: ' + str(record['incident_id']))
-    if record.get('first_seen_utc'):
-        lines.append('Phát hiện lần đầu: ' + vietnam_time(record['first_seen_utc']))
-    lines.append(('Xác nhận gần nhất: ' if notice.get('notificationKind') == 'reminder' else 'Thời gian: ') + vietnam_time(notice.get('timestamp')))
-    if record.get('occurrence_count') is not None:
-        lines.append('Số lần ghi nhận: ' + str(record['occurrence_count']))
+    lines.append('Thời gian phát hiện: ' + vietnam_time(notice.get('timestamp')))
     # Plain text avoids treating device names/messages as Telegram markup.
     return '\n'.join(lines)[:3800]
 
