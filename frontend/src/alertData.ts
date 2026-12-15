@@ -3,7 +3,7 @@ export type AlertEntry = {
   id: string
   record: AlertRecord
   timestamp?: string
-  timeLabel: 'Detected' | 'Evaluated' | 'Last confirmed'
+  timeLabel: 'Detected' | 'Evaluated' | 'Last confirmed' | 'Solved'
   notificationKind?: 'reminder'
   emitted_at_utc?: string
   priority?: number
@@ -35,7 +35,27 @@ export function recordTimestamp(record: AlertRecord): string | undefined {
 }
 
 export function issueKey(record: AlertRecord): string {
-  return JSON.stringify([record.rule_id || '', String(record.device || '').toLowerCase(), record.field || ''])
+  return JSON.stringify([record.rule_id || '', record.device_uid || record.uid || String(record.device || '').toLowerCase(), record.field || ''])
+}
+
+export function alertDeviceLabel(record: AlertRecord, devices: AlertRecord[] = []): string {
+  const name = record.device || 'Network scope'
+  const uid = record.device_uid || record.uid
+  const exact = uid && devices.find(device => device.uid === uid)
+  if (exact?.name) return exact.name
+  const key = (value: unknown) => {
+    const normalized = String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+    return ({ switchhs: 'hs', it: 'vpcit', kt: 'vpckt', guess: 'vpcguess' } as Record<string, string>)[normalized] || normalized
+  }
+  return String(name).split(',').map(part => {
+    const matches = devices.filter(device => key(device.name) === key(part))
+    if (matches.length === 1) return matches[0].name
+    const known: Record<string, string> = { bo1: 'BO1', bo2: 'BO2', bo3: 'BO3', hs: 'HS',
+      coreswitch: 'Core_Switch', routercenter: 'Router_Center', serverfarm: 'Server_Farm',
+      fwexternal: 'FW_external', fwinternal: 'FW_internal', vpcit: 'VPC_IT', vpckt: 'VPC_KT', vpcguess: 'VPC_GUESS' }
+    const numbered = /^(bo|vpc|sw)(\d+)$/.exec(key(part))
+    return known[key(part)] || (numbered ? ({ bo: 'BO', vpc: 'VPC', sw: 'Sw' }[numbered[1] as 'bo' | 'vpc' | 'sw'] + numbered[2]) : part.trim())
+  }).join(', ')
 }
 
 export function eventEntry(record: AlertRecord, source = 'live'): AlertEntry {
@@ -48,7 +68,7 @@ const notificationSeverities: Record<string, number> = {
   WARNING: 1, WARN: 1, MEDIUM: 2, HIGH: 3, ERROR: 3, CRITICAL: 4, FATAL: 4,
 }
 const routineEvents = new Set([
-  'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
+  'CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED', 'COLLECTION_FAILED', 'DEVICE_RENAMED', 'LINKS_CHANGED',
   'DEVICE_UP', 'PORT_UP', 'LINK_UP', 'SOURCE_RECOVERED', 'RESOLVED', 'RECOVERED', 'OBSERVED', 'ONGOING', 'ESCALATED',
 ])
 const importantEvents = new Set(['DEVICE_DOWN', 'PORT_DOWN', 'LINK_DOWN', 'DEVICE_ADDED', 'DEVICE_REMOVED', 'SOURCE_LOST'])
@@ -95,6 +115,15 @@ export function findingEntries(snapshot: AlertRecord): AlertEntry[] {
 }
 
 export function alertEntries(snapshot: AlertRecord): AlertEntry[] {
+  if (snapshot.incidents?.classification_version === 2) {
+    const entries: AlertEntry[] = (snapshot.incidents.incidents || []).map((record: AlertRecord) => ({
+      id: `incident:${record.incident_id}`, record,
+      timestamp: record.state === 'RESOLVED' ? record.resolved_at_utc : record.evidence_at_utc || record.first_seen_utc,
+      timeLabel: record.state === 'RESOLVED' ? 'Solved' : record.state === 'ONGOING' ? 'Last confirmed' : 'Detected',
+    }))
+    return [...entries, ...collectionErrorEntries(snapshot)].sort((a, b) =>
+      (parseTimestamp(b.timestamp)?.getTime() || 0) - (parseTimestamp(a.timestamp)?.getTime() || 0))
+  }
   const entries: AlertEntry[] = (snapshot.live_events || []).map((record: AlertRecord) => eventEntry(record))
   const linked = new Set((snapshot.incidents?.incidents || []).filter((record: AlertRecord) => ['NEW', 'ONGOING'].includes(record.state)).map(issueKey))
   entries.push(...findingEntries(snapshot).filter(({ record }) => !linked.has(issueKey(record))))
@@ -108,6 +137,7 @@ export function alertEntries(snapshot: AlertRecord): AlertEntry[] {
 // "New" describes a detection event, not an incident whose database state
 // happened to remain NEW after yesterday's scan.
 export function newAlertEntries(snapshot: AlertRecord): AlertEntry[] {
+  if (snapshot.incidents?.classification_version === 2) return alertEntries(snapshot).filter(({ record }) => record.state === 'NEW')
   const incidents = snapshot.incidents?.incidents || []
   const openings = snapshot.incidents?.new_events ??
     (snapshot.incidents?.recent_events || []).filter((event: AlertRecord) => ['NEW', 'REOPENED'].includes(event.event_type))
@@ -124,6 +154,58 @@ export function newAlertEntries(snapshot: AlertRecord): AlertEntry[] {
     entries.push({ ...eventEntry(record, 'incident-new'), timestamp: event.event_at_utc, timeLabel: 'Detected' })
   }
   return entries.sort((a, b) => (parseTimestamp(b.timestamp)?.getTime() || 0) - (parseTimestamp(a.timestamp)?.getTime() || 0))
+}
+
+export function collectionErrorEntries(snapshot: AlertRecord): AlertEntry[] {
+  const rows: AlertEntry[] = []
+  const keys = new Set<string>()
+  for (const device of snapshot.devices || []) {
+    for (const [kind, error, at] of [
+      ['configuration', device.config_error, device.config_error_at],
+      ['probe', device.live_probe_error, device.live_last_attempt],
+    ]) {
+      if (!error) continue
+      keys.add(`${device.uid}:${kind}`)
+      rows.push({ id: `collection:${device.uid}:${kind}`, record: { state: 'COLLECTION_ERROR',
+        device: device.name, device_uid: device.uid, severity: 'warning', field: kind, message: String(error) },
+        timestamp: at, timeLabel: 'Last confirmed' })
+    }
+  }
+  for (const event of snapshot.live_events || []) {
+    const key = `${event.device_uid}:${event.collection_kind}`
+    if (event.event_type !== 'COLLECTION_FAILED' || keys.has(key)) continue
+    keys.add(key)
+    rows.push({ ...eventEntry({ ...event, state: 'COLLECTION_ERROR' }), id: `collection:${key}` })
+  }
+  for (const [kind, error] of [['source', snapshot.monitor?.state === 'error' ? snapshot.monitor.message : ''],
+    ['topology', snapshot.monitor?.topology_error]]) {
+    if (error) rows.push({ id: `collection:${kind}`, record: { state: 'COLLECTION_ERROR', device: 'EVE-NG',
+      severity: 'warning', field: kind, message: error }, timeLabel: 'Last confirmed' })
+  }
+  return rows
+}
+
+export function notificationIsCurrent(entry: AlertEntry, snapshot: AlertRecord): boolean {
+  const record = entry.record
+  if (record.evidence_source === 'composite') {
+    try {
+      const members = JSON.parse(record.evidence_id) as AlertRecord[]
+      return members.length > 0 && members.every(m => notificationIsCurrent({ ...entry, record: { ...record, ...m, related_alerts: [] } }, snapshot))
+    } catch { return false }
+  }
+  if ((record.related_alerts || []).some((r: AlertRecord) => r.evidence_id && !notificationIsCurrent({ ...entry, record: r }, snapshot))) return false
+  if (!record.evidence_id) return entry.notificationKind !== 'reminder'
+  const device = (snapshot.devices || []).find((d: AlertRecord) => d.uid === record.device_uid)
+  if (!device || snapshot.monitor?.state !== 'live' || !device.presence_confirmed ||
+      device.observation_evidence?.[record.evidence_source] !== record.evidence_at_utc) return false
+  if (record.runtime_condition === 'device_down' && device.status !== 'down') return false
+  if (record.runtime_condition === 'port_down' && !(device.interfaces || []).some((p: AlertRecord) =>
+    `interfaces.${p.name}.status` === record.field && p.status === 'down')) return false
+  if (device.observation_ids?.[record.evidence_source] && device.observation_ids[record.evidence_source] !== record.evidence_id) return false
+  if (record.rule_id === 'NET-NODE-002' && (record.actual?.observation_episode !== device.observation_episode ||
+      entry.notificationKind === 'reminder' && device.power_status !== 'up')) return false
+  if (entry.notificationKind === 'reminder' && !['HIGH', 'CRITICAL', 'ERROR', 'FATAL'].includes(normalized(record.severity))) return false
+  return !(snapshot.incidents?.incidents || []).some((r: AlertRecord) => r.incident_id === record.incident_id && r.state === 'RESOLVED')
 }
 
 // Keep this tracker outside page components so navigation never replays alerts.
@@ -179,7 +261,9 @@ export function createNotificationFeedTracker(startedAt = Date.now()) {
         seen.add(entry.id)
         const emitted = parseTimestamp(entry.emitted_at_utc)?.getTime()
         const detected = parseTimestamp(entry.timestamp)?.getTime()
-        if (initialized && entry.notificationKind !== 'reminder' && shouldNotifyAlert(entry.record) &&
+        // The first request can finish after a real new detection. Suppress
+        // pre-existing history, but keep notices emitted after this page opened.
+        if ((initialized || emitted !== undefined && emitted > startedAt) && notificationIsCurrent(entry, snapshot) && shouldNotifyAlert(entry.record) &&
             emitted !== undefined && emitted >= startedAt && emitted >= now - 60_000 && emitted <= now + 5_000 &&
             detected !== undefined && detected >= now - 60_000 && detected <= now + 5_000) incoming.push(entry)
       }

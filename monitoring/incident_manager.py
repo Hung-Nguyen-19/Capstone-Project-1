@@ -23,7 +23,7 @@ EVENT_NOTIFICATIONS = {"NEW", "REOPENED", "RESOLVED", "ESCALATED"}
 
 
 def stamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def canonical_key(check: dict) -> str:
@@ -158,6 +158,9 @@ def apply_scan(db: IncidentDatabase, document: dict, *, resolve_after: int = 2, 
                       str(row.get("category") or ""), severity,
                       dumps(row.get("expected")), dumps(row.get("actual", row.get("observed"))),
                       str(row.get("message") or ""), str(row.get("recommendation") or ""))
+            if old and old['state'] != 'RESOLVED' and row.get('evidence_id') and row['evidence_id'] == old.get('evidence_id') and \
+                    old['expected_json'] == fields[5] and old['actual_json'] == fields[6] and old['severity'] == severity:
+                continue  # Re-evaluating cached evidence is not a new observation.
             if old is None:
                 db.db.execute("""INSERT INTO incidents(
                   incident_id,incident_key,rule_id,device,field,category,severity,state,
@@ -168,7 +171,16 @@ def apply_scan(db: IncidentDatabase, document: dict, *, resolve_after: int = 2, 
                   (iid, key, *fields[:5], "NEW", *fields[5:], at, at, None, 1, 0, 0, sid, at))
                 kind = "NEW"; opened_count += 1
             else:
-                reopen = old["state"] == "RESOLVED"
+                # Confirmed topology disappearance/reappearance is a new
+                # detection even if the rules thread missed the absent interval.
+                # Scope this to the live unknown-host rule: power/gateway changes
+                # and configuration refreshes never generate appearance tokens.
+                actual = row.get('actual')
+                previous_actual = json.loads(old['actual_json']) if old.get('actual_json') else None
+                appearance = actual.get('observation_episode') if isinstance(actual, dict) else None
+                previous_appearance = previous_actual.get('observation_episode') if isinstance(previous_actual, dict) else None
+                new_appearance = row.get('rule_id') == 'NET-NODE-002' and row.get('field') == 'host' and appearance and appearance != previous_appearance
+                reopen = old["state"] == "RESOLVED" or bool(new_appearance)
                 kind = "REOPENED" if reopen else ("ONGOING" if old["state"] == "NEW" else "OBSERVED")
                 new_state = "NEW" if reopen else "ONGOING"
                 db.db.execute("""UPDATE incidents SET rule_id=?,device=?,field=?,category=?,severity=?,state=?,
@@ -178,9 +190,13 @@ def apply_scan(db: IncidentDatabase, document: dict, *, resolve_after: int = 2, 
                     WHERE incident_key=?""",
                     (*fields[:5], new_state, *fields[5:], at, 1 if reopen else 0, sid, at, key))
                 if reopen: opened_count += 1
+            db.db.execute('UPDATE incidents SET evidence_id=?,evidence_at_utc=?,evidence_source=?,device_uid=? WHERE incident_key=?',
+                (row.get('evidence_id'), row.get('evidence_at_utc'), row.get('evidence_source'), row.get('device_uid'), key))
             event = insert_event(db, iid, sid, kind, at,
                                  {"status": str(row.get("status")), "severity": severity,
                                   "device": str(row.get("device")), "field": str(row.get("field")),
+                                  "device_uid": row.get('device_uid'), "mac_address": row.get('mac_address'),
+                                  "evidence_id": row.get('evidence_id'), "evidence_at_utc": row.get('evidence_at_utc'),
                                   "message": str(row.get("message") or "")})
             events.append(event)
             if kind in EVENT_NOTIFICATIONS: notifications.append(event)
@@ -207,6 +223,8 @@ def apply_scan(db: IncidentDatabase, document: dict, *, resolve_after: int = 2, 
                 reason = "matching_PASS"
             elif old["rule_id"] == "NET-VPC-001":
                 continue
+            elif document.get('evidence_managed'):
+                continue  # Live recovery requires a PASS for this exact rule.
             elif absence_has_evidence(document, old):
                 count = old["absent_scans"] + 1
                 if count < resolve_after:
@@ -220,6 +238,10 @@ def apply_scan(db: IncidentDatabase, document: dict, *, resolve_after: int = 2, 
             if recovered:
                 db.db.execute("UPDATE incidents SET state='RESOLVED',resolved_at_utc=?,absent_scans=0,updated_at_utc=?,last_scan_id=? WHERE incident_key=?",
                               (at, at, sid, key))
+                proof = next((r for r in document.get('checks', []) if canonical_key(r) == key and r.get('status') == 'PASS' and r.get('evidence_id')), None)
+                if proof:
+                    db.db.execute('UPDATE incidents SET evidence_id=?,evidence_at_utc=?,evidence_source=? WHERE incident_key=?',
+                        (proof['evidence_id'], proof.get('evidence_at_utc'), proof.get('evidence_source'), key))
                 event = insert_event(db, old["incident_id"], sid, "RESOLVED", at, {"reason": reason})
                 events.append(event); notifications.append(event)
                 resolved_count += 1

@@ -4,7 +4,7 @@ import { AsciiReveal, AsciiSkeleton } from 'ascii-reveal'
 import EnterpriseTopologyMap from './EnterpriseTopologyMap'
 import { MODEL_LABELS, useChatSession } from './useChatSession'
 import AlertNotifications from './AlertNotifications'
-import { AlertEntry, alertEntries, newAlertEntries, findingEntries, eventEntry, formatVietnamTime, parseTimestamp } from './alertData'
+import { AlertEntry, alertEntries, newAlertEntries, findingEntries, eventEntry, formatVietnamTime, parseTimestamp, alertDeviceLabel } from './alertData'
 import {
   Activity, AlertTriangle, ArrowUpRight, Bot, CalendarDays, Check, ChevronDown, CircleHelp,
   CircleX, Download, ExternalLink, Eye, FileJson, Filter, GitBranch, Globe2,
@@ -243,17 +243,20 @@ function AlertTime({ entry }: { entry: AlertEntry }) {
   </span>
 }
 
-function ObservationDetail({ entry, onClose }: { entry: AlertEntry; onClose: () => void }) {
+function ObservationDetail({ entry, devices, onClose }: { entry: AlertEntry; devices: JsonMap[]; onClose: () => void }) {
   const selected = entry.record
   return <Modal title={selected.rule_id || 'Observation detail'} onClose={onClose}>
     <div className="detail-grid">
       <span>Incident ID</span><strong>{selected.incident_id || 'Finding'}</strong>
-      <span>Device</span><strong>{selected.device || 'Network scope'}</strong>
-      <span>State</span><strong>{selected.state || selected.event_type || 'FINDING'}</strong>
+      <span>Device</span><strong>{alertDeviceLabel(selected, devices)}</strong>
+      {selected.device_uid && <><span>Node UID</span><strong>{selected.device_uid}</strong></>}
+      {selected.mac_address && <><span>MAC</span><strong>{selected.mac_address}</strong></>}
+      <span>State</span><strong>{selected.state === 'RESOLVED' ? 'Solved' : selected.state || selected.event_type || 'FINDING'}</strong>
       <span>Severity</span><strong>{selected.severity || 'not specified'}</strong>
       <span>{entry.timeLabel} (UTC+7)</span><strong>{formatVietnamTime(entry.timestamp)}</strong>
       {selected.last_seen_utc && <><span>Last seen (UTC+7)</span><strong>{formatVietnamTime(selected.last_seen_utc)}</strong></>}
-      {selected.resolved_at_utc && <><span>Resolved (UTC+7)</span><strong>{formatVietnamTime(selected.resolved_at_utc)}</strong></>}
+      {selected.resolved_at_utc && <><span>Solved (UTC+7)</span><strong>{formatVietnamTime(selected.resolved_at_utc)}</strong></>}
+      {selected.evidence_at_utc && <><span>Evidence observed (UTC+7)</span><strong>{formatVietnamTime(selected.evidence_at_utc)}</strong></>}
       <span>Occurrences</span><strong>{selected.occurrence_count ?? '—'}</strong>
       <span>Message</span><strong>{selected.message || selected.field || 'No message recorded'}</strong>
       <span>Expected</span><strong>{JSON.stringify(selected.expected ?? '—')}</strong>
@@ -271,40 +274,40 @@ function Alerts({ snapshot, onSelect }: { snapshot: JsonMap; onSelect: (entry: A
   const source = useMemo<JsonMap>(() => scope === 'archived' ? { incidents: snapshot.archived_incidents || {} } : snapshot, [scope, snapshot])
   const rows = useMemo(() => (state === 'FINDING' ? findingEntries(source) : state === 'NEW' && scope === 'current'
     ? newAlertEntries(source) : alertEntries(source)).filter(({ record: item }) =>
-    `${item.incident_id || ''} ${item.device || ''} ${item.rule_id || ''} ${item.message || ''} ${item.field || ''}`.toLowerCase().includes(query.toLowerCase()) &&
+    `${item.incident_id || ''} ${item.device || ''} ${item.device_uid || ''} ${item.mac_address || ''} ${item.rule_id || ''} ${item.message || ''} ${item.field || ''}`.toLowerCase().includes(query.toLowerCase()) &&
     (state === 'ALL' || state === 'NEW' && scope === 'current' || String(item.state || 'FINDING').toUpperCase() === state)), [source, query, state, scope])
   const download = () => {
     const fields = ['incident_id', 'state', 'device', 'field', 'severity', 'rule_id', 'message', 'created_at_utc', 'first_seen_utc', 'last_seen_utc', 'resolved_at_utc']
     const csv = [['time_vietnam_utc_plus_7', ...fields].join(','), ...rows.map((entry) =>
-      [formatVietnamTime(entry.timestamp), ...fields.map((field) => entry.record[field] ?? '')].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(','))].join('\n')
+      [formatVietnamTime(entry.timestamp), ...fields.map((field) => field === 'device' ? alertDeviceLabel(entry.record, snapshot.devices || []) : field === 'state' && entry.record[field] === 'RESOLVED' ? 'SOLVED' : entry.record[field] ?? '')].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(','))].join('\n')
     const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a'); link.href = url; link.download = 'nettopoai_incidents.csv'; link.click(); URL.revokeObjectURL(url)
   }
-  const eventRows = [...(source.live_events || []).map((event: JsonMap) => eventEntry(event)),
+  const eventRows = [...(source.live_events || []).filter((event: JsonMap) => !['CONFIG_UPDATED', 'CONFIG_ROUND_COMPLETED'].includes(event.event_type)).map((event: JsonMap) => eventEntry(event)),
     ...(source.incidents?.recent_events || []).map((event: JsonMap) => eventEntry(event, 'incident-event'))]
     .sort((a: AlertEntry, b: AlertEntry) => (parseTimestamp(b.timestamp)?.getTime() || 0) - (parseTimestamp(a.timestamp)?.getTime() || 0)) as AlertEntry[]
   return <main className="page">
-    <PageIntro eyebrow="03 / alert ledger" title={<>Signals deserve<br /><em>an answer.</em></>} text="Review events, findings, and incidents with their recorded times. The latest observations appear first." />
+    <PageIntro eyebrow="03 / alert ledger" title={<>Signals deserve<br /><em>an answer.</em></>} text="Review new, ongoing and solved incidents. Collection failures are listed separately, with their recorded times." />
     <section className="panel alerts-panel">
       <div className="toolbar">
         <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search device, rule, message…" /></label>
         {snapshot.alert_source === 'live' && <label className="select-field"><select aria-label="Alert source" value={scope} onChange={(event) => { setScope(event.target.value); setState('ALL') }}><option value="current">Current monitoring</option><option value="archived">Archived history</option></select><ChevronDown size={14} /></label>}
-        <label className="select-field"><Filter size={15} /><select value={state} onChange={(event) => setState(event.target.value)}><option value="ALL">All states</option><option value="NEW">New detections</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Resolved</option><option value="FINDING">Finding</option><option value="EVENT">Live events</option></select><ChevronDown size={14} /></label>
+        <label className="select-field"><Filter size={15} /><select value={state} onChange={(event) => setState(event.target.value)}><option value="ALL">All states</option><option value="NEW">New</option><option value="ONGOING">Ongoing</option><option value="RESOLVED">Solved</option><option value="COLLECTION_ERROR">Collection errors</option></select><ChevronDown size={14} /></label>
         <button className="button button-outline" onClick={download}><Download size={15} /> Export CSV</button>
       </div>
-      <div className="alerts-summary"><strong>{rows.length}</strong><span>visible records / {openIncidents(source).length} active incidents / {findings(source).length} findings / {incidentRows(source).filter((row) => row.state === 'RESOLVED').length} resolved</span></div>
+      <div className="alerts-summary"><strong>{rows.length}</strong><span>visible records / {openIncidents(source).length} active incidents / {incidentRows(source).filter((row) => row.state === 'RESOLVED').length} solved</span></div>
       {scope === 'archived' && <p className="alerts-archive-note">Archived manual monitoring records. These are historical states, not the current network status.</p>}
       <div className="alerts-timezone"><CalendarDays size={14} />All times in Vietnam · UTC+7</div>
       <div className="alert-list">{rows.length ? rows.map((entry) => {
         const row = entry.record
         return <button className="alert-row" key={entry.id} onClick={() => onSelect(entry)}>
           <span className={`severity severity-${String(row.severity || 'info').toLowerCase()}`}><i /></span>
-          <div className="alert-copy"><strong>{row.device || 'Network scope'}</strong><p>{row.message || row.field || 'Recorded finding'}</p><span className="alert-rule">{row.rule_id || row.state || 'finding'}</span></div>
+          <div className="alert-copy"><strong>{alertDeviceLabel(row, snapshot.devices || [])}</strong><p>{row.message || row.field || 'Recorded finding'}</p><span className="alert-rule">{row.rule_id ? `${row.rule_id} · ` : ''}{row.state === 'RESOLVED' ? 'Solved' : row.state === 'COLLECTION_ERROR' ? 'Collection error' : row.state || 'finding'}</span></div>
           <AlertTime entry={entry} /><ArrowUpRight className="alert-open-icon" size={16} />
         </button>
       }) : <EmptyState icon={Search} title="No matching records" text="Try a broader search or reset the state filter." />}</div>
       <div className="event-history"><SectionLabel>Event history</SectionLabel>{eventRows.length ? eventRows.slice(0, 12).map(({ id, record: event, timestamp }) =>
-        <div key={id}><span className={`event-state event-state-${String(event.event_type || 'event').toLowerCase().replace(/[^a-z0-9_-]/g, '')}`}>{event.event_type || 'event'}</span><strong className="event-device">{event.device || '—'}</strong><small title={String(event.incident_id || '—')}>{event.message || event.detail?.message || event.incident_id || '—'} · {formatVietnamTime(timestamp)} (UTC+7)</small></div>
+        <div key={id}><span className={`event-state event-state-${String(event.event_type || 'event').toLowerCase().replace(/[^a-z0-9_-]/g, '')}`}>{event.event_type === 'RESOLVED' ? 'Solved' : event.event_type || 'event'}</span><strong className="event-device">{alertDeviceLabel(event, snapshot.devices || [])}</strong><small title={String(event.incident_id || '—')}>{event.message || event.detail?.message || event.incident_id || '—'} · {formatVietnamTime(timestamp)} (UTC+7)</small></div>
       ) : <p>No event history is available in the current incident source.</p>}</div>
     </section>
   </main>
@@ -472,7 +475,7 @@ export default function App() {
   }, [])
   const refresh = useCallback(() => { liveRevision.current = ''; setLoading(true); setError(''); getSnapshot().then(setSnapshot).catch((reason) => setError(reason instanceof Error ? reason.message : 'Unable to load snapshot')).finally(() => setLoading(false)); setReplayKey((value) => value + 1) }, [])
   useEffect(() => { refresh() }, [refresh])
-  return <div className="app-shell"><Header page={page} go={go} theme={theme} onToggle={toggleTheme} onRefresh={refresh} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} /><div className="main-shell">{loading && !snapshot ? <LoadingScreen /> : error && !snapshot ? <ErrorScreen error={error} retry={refresh} /> : snapshot ? <AsciiReveal key={`${page}-${replayKey}`} preset={page === 'assistant' ? 'dither' : 'decode'} duration="fast" lazy loading={false} className="page-transition"><>{page === 'dashboard' && <Dashboard snapshot={snapshot} go={go} replayKey={replayKey} />}{page === 'topology' && <Topology snapshot={snapshot} />}{page === 'alerts' && <Alerts snapshot={snapshot} onSelect={setSelectedAlert} />}{page === 'devices' && <Devices snapshot={snapshot} />}{page === 'assistant' && <Assistant snapshot={snapshot} chat={chat} />}</></AsciiReveal> : null}</div><AlertNotifications snapshot={snapshot} onView={setSelectedAlert} />{selectedAlert && <ObservationDetail entry={selectedAlert} onClose={() => setSelectedAlert(null)} />}</div>
+  return <div className="app-shell"><Header page={page} go={go} theme={theme} onToggle={toggleTheme} onRefresh={refresh} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} /><div className="main-shell">{loading && !snapshot ? <LoadingScreen /> : error && !snapshot ? <ErrorScreen error={error} retry={refresh} /> : snapshot ? <AsciiReveal key={`${page}-${replayKey}`} preset={page === 'assistant' ? 'dither' : 'decode'} duration="fast" lazy loading={false} className="page-transition"><>{page === 'dashboard' && <Dashboard snapshot={snapshot} go={go} replayKey={replayKey} />}{page === 'topology' && <Topology snapshot={snapshot} />}{page === 'alerts' && <Alerts snapshot={snapshot} onSelect={setSelectedAlert} />}{page === 'devices' && <Devices snapshot={snapshot} />}{page === 'assistant' && <Assistant snapshot={snapshot} chat={chat} />}</></AsciiReveal> : null}</div><AlertNotifications snapshot={snapshot} onView={setSelectedAlert} />{selectedAlert && <ObservationDetail entry={selectedAlert} devices={snapshot?.devices || []} onClose={() => setSelectedAlert(null)} />}</div>
 }
 
 function LoadingScreen() { return <main className="loading-screen"><AsciiSkeleton variant="terminal" lines={2} className="loading-glyph" /><span>Reading the observation layer…</span><div className="loading-rule" /></main> }

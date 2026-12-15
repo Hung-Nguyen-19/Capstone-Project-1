@@ -148,7 +148,7 @@ class LivePipelineTests(unittest.TestCase):
         self.monitor.apply_powers({'fake:1': 'up', 'fake:vpc': 'up'})
         view = self.monitor.evaluate_once()
         incident = next(r for r in view['incidents'] if r['rule_id'] == 'NET-NODE-002')
-        self.assertEqual((incident['device'], incident['state'], incident['severity']), ('VPC_DEMO', 'NEW', 'medium'))
+        self.assertEqual((incident['device'], incident['state'], incident['severity']), ('VPC_DEMO', 'NEW', 'high'))
         self.assertEqual(self.monitor.records['fake:vpc']['config_status'], 'pending')
         for seconds in (1, 6):
             with patch('monitoring.notifications.time.time', return_value=start + seconds):
@@ -159,7 +159,7 @@ class LivePipelineTests(unittest.TestCase):
         notifier.deliver(notifier.pending.get_nowait())
         notifier.client.send_text.assert_called_once()
         self.assertIn('VPC_DEMO', notifier.client.send_text.call_args.args[0])
-        self.assertIn('MEDIUM', notifier.client.send_text.call_args.args[0])
+        self.assertIn('HIGH', notifier.client.send_text.call_args.args[0])
         self.monitor.apply_powers({'fake:1': 'up', 'fake:vpc': 'up'})
         self.monitor.observation_revision += 1
         view = self.monitor.evaluate_once()

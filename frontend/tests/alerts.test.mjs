@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/alertData.ts', import.meta.url), 'utf8')
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { alertEntries, newAlertEntries, findingEntries, createAlertTracker, createNotificationFeedTracker, formatVietnamTime, shouldNotifyAlert } = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
+const { alertEntries, newAlertEntries, findingEntries, createAlertTracker, createNotificationFeedTracker, formatVietnamTime, shouldNotifyAlert, issueKey, alertDeviceLabel, collectionErrorEntries, notificationIsCurrent } = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
 const start = Date.parse('2026-11-29T08:00:00Z')
 const at = (seconds) => new Date(start + seconds * 1000).toISOString()
 const event = (id, seconds = 1) => ({ event_id: id, event_type: 'DEVICE_DOWN', device: 'Server_Farm',
@@ -259,6 +259,17 @@ test('shared feed does not calculate extra client-side reminders or replay a del
   assert.deepEqual(tracker.update({ notification_feed: [{ id: 'late', emitted_at_utc: at(1), timestamp: at(1), record: event('late') }] }, start + 120_000), [])
 })
 
+test('first API response keeps a new detection emitted after the page opened', () => {
+  const tracker = createNotificationFeedTracker(start)
+  const feed = [{ id: 'during-load', timestamp: at(1), emitted_at_utc: at(3), record: {
+    rule_id: 'NET-NODE-002', device: 'VPC9', device_uid: 'lab:18', severity: 'medium', state: 'REOPENED',
+  } }]
+  assert.equal(tracker.update({ notification_feed: feed }, start + 4000).length, 1)
+  assert.deepEqual(tracker.update({ notification_feed: feed }, start + 5000), [])
+  const reloaded = createNotificationFeedTracker(start + 5000)
+  assert.deepEqual(reloaded.update({ notification_feed: feed }, start + 6000), [])
+})
+
 test('unknown VPC NEW incident appears in New detections and produces one popup', () => {
   const record = { rule_id: 'NET-NODE-002', device: 'VPC_DEMO', field: 'host', state: 'NEW',
     severity: 'medium', status: 'WARNING', message: 'Unknown end device outside baseline', incident_id: 'vpc-new' }
@@ -274,4 +285,96 @@ test('unknown VPC NEW incident appears in New detections and produces one popup'
   const snapshot = { notification_feed: [{ ...entries[0], emitted_at_utc: at(6), priority: 2 }] }
   assert.equal(tracker.update(snapshot, start + 6000).length, 1)
   assert.deepEqual(tracker.update(snapshot, start + 7000), [])
+})
+
+test('same-name VPCs have distinct identity and each fresh reopened episode can show a popup', () => {
+  const tracker = createNotificationFeedTracker(start)
+  tracker.update({ notification_feed: [] }, start)
+  const row = (uid) => ({ device: 'VPC', device_uid: uid, field: 'host', rule_id: 'NET-NODE-002',
+    severity: 'medium', state: 'REOPENED', first_seen_utc: at(-86400), mac_address: '00:50:79:66:68:01' })
+  assert.notEqual(issueKey(row('lab:18')), issueKey(row('lab:19')))
+  assert.equal(alertDeviceLabel(row('lab:18')), 'VPC')
+  assert.equal(alertDeviceLabel(row('lab:19')), 'VPC')
+  const notices = ['lab:18', 'lab:19'].map((uid) => ({ id: uid + ':episode1', record: row(uid),
+    timestamp: at(1), emitted_at_utc: at(3), priority: 2 }))
+  assert.equal(tracker.update({ notification_feed: notices }, start + 3000).length, 2)
+  assert.deepEqual(tracker.update({ notification_feed: notices }, start + 4000), [])
+  const reopened = { ...notices[0], id: 'lab:18:episode2', timestamp: at(10), emitted_at_utc: at(12) }
+  assert.equal(tracker.update({ notification_feed: [reopened, ...notices] }, start + 12000).length, 1)
+  assert.deepEqual(tracker.update({ notification_feed: [{ ...reopened, id: 'old', timestamp: at(-120), emitted_at_utc: at(13) }] }, start + 13000), [])
+})
+
+test('observation classification separates New Ongoing Solved and collection failures without duplicate findings', () => {
+  const data = { incidents: { classification_version: 2, incidents: [
+    { ...finding, incident_id: 'new', state: 'NEW', first_seen_utc: at(1) },
+    { ...finding, incident_id: 'ongoing', state: 'ONGOING', evidence_at_utc: at(20) },
+    { ...finding, incident_id: 'solved', state: 'RESOLVED', resolved_at_utc: at(30) },
+  ], new_events: [{ incident_id: 'ongoing', event_type: 'NEW', event_at_utc: at(1) }] },
+  live_events: [{ ...event('success'), event_type: 'CONFIG_UPDATED' }],
+  findings: { findings: [finding] }, devices: [{ uid: 'r', name: 'R1', config_error: 'TimeoutError', config_error_at: at(3) }] }
+  const entries = alertEntries(data)
+  assert.equal(entries.length, 4)
+  assert.deepEqual(newAlertEntries(data).map(e => e.record.incident_id), ['new'])
+  assert.equal(entries.find(e => e.record.incident_id === 'ongoing').timeLabel, 'Last confirmed')
+  assert.equal(collectionErrorEntries(data).length, 1)
+  assert.equal(entries.filter(e => e.record.event_type === 'CONFIG_UPDATED').length, 0)
+  assert.equal(shouldNotifyAlert({ event_type: 'COLLECTION_FAILED', severity: 'high' }), false)
+})
+
+test('fresh managed high reminders show once and stop after source loss recovery or disappearing UID', () => {
+  const record = { incident_id: 'ip', rule_id: 'NET-IP-001', device: 'BO3', device_uid: 'r',
+    field: 'interfaces.e0/0.ip_address', state: 'ONGOING', event_type: 'REMINDER', severity: 'high',
+    evidence_source: 'probe', evidence_id: 'sample1', evidence_at_utc: at(20) }
+  const notice = { id: 'remind1', notificationKind: 'reminder', timestamp: at(20), emitted_at_utc: at(22), record }
+  const data = { monitor: { state: 'live' }, devices: [{ uid: 'r', presence_confirmed: true,
+    observation_evidence: { probe: at(20) }, observation_ids: { probe: 'sample1' } }],
+    incidents: { incidents: [record] }, notification_feed: [notice] }
+  const tracker = createNotificationFeedTracker(start)
+  tracker.update({ notification_feed: [] }, start)
+  assert.equal(tracker.update(data, start + 23000).length, 1)
+  assert.deepEqual(tracker.update(data, start + 24000), [])
+  assert.equal(notificationIsCurrent(notice, { ...data, monitor: { state: 'error' } }), false)
+  assert.equal(notificationIsCurrent(notice, { ...data, devices: [] }), false)
+  assert.equal(notificationIsCurrent(notice, { ...data, incidents: { incidents: [{ ...record, state: 'RESOLVED' }] } }), false)
+  assert.equal(notificationIsCurrent({ ...notice, record: { ...record, severity: 'medium' } }, data), false)
+  const recovered = structuredClone(data)
+  recovered.devices[0].observation_ids.probe = 'sample2'
+  assert.equal(notificationIsCurrent(notice, recovered), false)
+})
+
+test('unknown-device reminder pauses while stopped even before inventory removes its row', () => {
+  const record = { incident_id: 'unknown', rule_id: 'NET-NODE-002', device_uid: 'v', severity: 'high', state: 'ONGOING',
+    evidence_source: 'power', evidence_id: 'p1', evidence_at_utc: at(20), actual: { observation_episode: 'arrival1' } }
+  const notice = { id: 'unknown1', notificationKind: 'reminder', record }
+  const data = { monitor: { state: 'live' }, devices: [{ uid: 'v', presence_confirmed: true, power_status: 'up',
+    observation_episode: 'arrival1', observation_evidence: { power: at(20) }, observation_ids: { power: 'p1' } }] }
+  assert.equal(notificationIsCurrent(notice, data), true)
+  data.devices[0].power_status = 'down'
+  assert.equal(notificationIsCurrent(notice, data), false)
+  assert.equal(notificationIsCurrent({ ...notice, notificationKind: undefined }, data), true) // Initial discovery can be unstarted.
+})
+
+test('a reminder involving multiple devices requires current evidence for every participant', () => {
+  const member = uid => ({ device_uid: uid, field: 'interfaces.e0/0.ip_address', evidence_source: 'probe',
+    evidence_id: uid + ':sample1', evidence_at_utc: at(20) })
+  const record = { incident_id: 'duplicate', rule_id: 'NET-IP-008', state: 'ONGOING', severity: 'high',
+    evidence_source: 'composite', evidence_id: JSON.stringify([member('r'), member('s')]) }
+  const notice = { id: 'duplicate1', notificationKind: 'reminder', record }
+  const data = { monitor: { state: 'live' }, devices: ['r', 's'].map(uid => ({ uid, presence_confirmed: true,
+    observation_evidence: { probe: at(20) }, observation_ids: { probe: uid + ':sample1' } })) }
+  assert.equal(notificationIsCurrent(notice, data), true)
+  data.devices[1].observation_ids.probe = 'recovered-sample'
+  assert.equal(notificationIsCurrent(notice, data), false)
+})
+
+test('all alert labels use topology names without a node-number suffix', () => {
+  const devices = [{ uid: 'r4', name: 'BO3' }, { uid: 'r1', name: 'BO1' },
+    { uid: 'h', name: 'HS' }, { uid: 's', name: 'Sw1' }, { uid: 'i', name: 'VPC_IT' }]
+  assert.equal(alertDeviceLabel({ device: 'bo3', device_uid: 'r4' }, devices), 'BO3')
+  assert.equal(alertDeviceLabel({ device: 'bo1' }, devices), 'BO1')
+  assert.equal(alertDeviceLabel({ device: 'switch_hs' }, devices), 'HS')
+  assert.equal(alertDeviceLabel({ device: 'sw1' }, devices), 'Sw1')
+  assert.equal(alertDeviceLabel({ device: 'it' }, devices), 'VPC_IT')
+  assert.equal(alertDeviceLabel({ device: 'bo3,sw1' }, devices), 'BO3, Sw1')
+  assert.equal(alertDeviceLabel({ device: 'vpc9', device_uid: 'removed:99' }, devices), 'VPC9')
 })

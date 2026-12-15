@@ -9,7 +9,8 @@ import json
 from typing import Any
 from .normalizer import node_id, interface_id, connection_id, secret_key
 
-IGNORE_EXACT = {'mac', 'mac_address', 'mac_addresses', 'mac_collection_status',
+IGNORE_EXACT = {'mac', 'mac_address', 'mac_addresses', 'mac_collection_status', 'observation_uid', 'observation_episode',
+                'observation_evidence', 'observation_ids', 'presence_confirmed', 'has_run', 'ipv4_observed_at', 'host_address_observed_at', 'config_error_at',
                 'mac_source', 'collected_at_utc', 'generated_at_utc',
                 'last_seen', 'dead_time', 'uptime', 'last_change', 'gateway_probe'}
 MISSING = object()

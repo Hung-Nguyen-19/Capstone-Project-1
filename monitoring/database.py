@@ -84,6 +84,10 @@ class IncidentDatabase:
         );
         CREATE INDEX IF NOT EXISTS idx_event_when ON events(event_at_utc DESC);
         """)
+        columns = {r[1] for r in self.db.execute('PRAGMA table_info(incidents)')}
+        for name in ('evidence_id', 'evidence_at_utc', 'evidence_source', 'device_uid'):
+            if name not in columns:
+                self.db.execute('ALTER TABLE incidents ADD COLUMN ' + name + ' TEXT')
         self.db.commit()
 
     @contextmanager
@@ -116,6 +120,9 @@ class IncidentDatabase:
             incident = dict(row)
             incident["expected"] = loads(incident.pop("expected_json"))
             incident["actual"] = loads(incident.pop("actual_json"))
+            if isinstance(incident['actual'], dict) and 'device_uid' in incident['actual']:
+                incident['device_uid'] = incident['actual'].get('device_uid')
+                incident['mac_address'] = incident['actual'].get('mac_address')
             result.append(incident)
         return result
 

@@ -1,5 +1,6 @@
 """Provider routing and Qwen wire format; all HTTP is mocked."""
 import io
+import http.client
 import json
 import os
 import tempfile
@@ -37,13 +38,33 @@ class QwenTests(unittest.TestCase):
         self.assertEqual(req.get_header('Authorization'), 'Bearer qwen-secret')
         self.assertEqual(body['model'], 'toponetai-qwen')
         self.assertEqual(body['max_tokens'], 800)
-        self.assertEqual(len(body['messages']), 32)
+        self.assertEqual(len(body['messages']), 10)
+        self.assertEqual(body['messages'][1]['content'], '32')
+        self.assertEqual(body['messages'][-2]['content'], '39')
         self.assertIn('live evidence', body['messages'][-1]['content'])
+        self.assertIn('TRẢ LỜI CÂU HỎI HIỆN TẠI: BO3?', body['messages'][-1]['content'])
+        self.assertIn('không chép JSON nguồn', body['messages'][0]['content'])
         self.assertNotIn('reasoning_effort', body)
         self.assertNotIn('max_completion_tokens', body)
         self.assertEqual(answer, 'Qwen answer')
         self.assertEqual(meta['provider'], 'qwen')
         self.assertNotIn('qwen-secret', json.dumps(meta))
+
+    def test_qwen_omits_source_appendix_without_hiding_incomplete_answers(self):
+        def response(content):
+            return io.BytesIO(json.dumps({'choices': [{'message': {'content': content},
+                'finish_reason': 'length'}]}).encode())
+        with patch('urllib.request.urlopen', return_value=response(
+                'BO3: e0/0 up; e0/1 up.\n\n-Sources: {"configuration": {"nodes": [1, 2')):
+            answer, meta = call_llm('Trạng thái cổng BO3?', 'live evidence',
+                                    provider='qwen', root=self.root)
+        self.assertEqual(answer, 'BO3: e0/0 up; e0/1 up.')
+        self.assertEqual(meta['status'], 'ok')
+        self.assertTrue(meta['source_appendix_omitted'])
+        with patch('urllib.request.urlopen', return_value=response('BO3: e0/0 up; e0/1')):
+            answer, meta = call_llm('Trạng thái cổng BO3?', 'live evidence',
+                                    provider='qwen', root=self.root)
+        self.assertEqual(meta['status'], 'truncated')
 
     def test_openai_does_not_take_qwen_endpoint_or_token(self):
         with patch('urllib.request.urlopen', return_value=self.response()) as request:
@@ -74,6 +95,14 @@ class QwenTests(unittest.TestCase):
             self.assertEqual(meta['error_kind'], kind)
             self.assertNotIn('qwen-secret', json.dumps(meta))
             self.assertNotIn('OPENAI_API_KEY', meta['hint'])
+
+    def test_ssh_banner_on_http_port_is_reported_as_connection_error(self):
+        exc = http.client.BadStatusLine('SSH-2.0-OpenSSH_8.9p1')
+        with patch('urllib.request.urlopen', side_effect=exc):
+            answer, meta = call_llm('hello', 'live evidence', provider='qwen', root=self.root)
+        self.assertIsNone(answer)
+        self.assertEqual(meta['error_kind'], 'connection')
+        self.assertIn('BadStatusLine', meta['error'])
 
     def test_provider_and_endpoint_are_validated(self):
         with self.assertRaises(ValueError):

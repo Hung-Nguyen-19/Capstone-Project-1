@@ -94,16 +94,34 @@ class MonitorTests(unittest.TestCase):
         self.monitor.reconcile({}, self.now+3)
         self.assertEqual(len(self.monitor.inventory), 1)
 
-    def test_gateway_two_failures_then_recovery(self):
+    def test_gateway_failure_never_turns_off_a_running_vpc(self):
         self.monitor.reconcile({'lab:1': {**item(), 'type': 'host', '_raw': {'template': 'vpcs'}}}, self.now)
         result = {'reachable': True, 'ports': {}, 'gateway_probe': {'status':'unreachable', 'target':'10.0.0.1'}}
         self.monitor.apply_probe('lab:1', result, self.now)
         self.assertEqual(self.device()['status'], 'up')
         self.monitor.apply_probe('lab:1', result, self.now+1)
-        self.assertEqual(self.device(self.now+1)['status'], 'down')
+        failed = self.device(self.now+1)
+        self.assertEqual(failed['status'], 'up')
+        self.assertEqual(failed['power_status'], 'up')
+        self.assertEqual(failed['gateway_probe']['consecutive_failures'], 2)
+        self.assertIn('gateway', failed['status_reason'])
         result['gateway_probe']['status'] = 'reachable'
         self.monitor.apply_probe('lab:1', result, self.now+2)
         self.assertEqual(self.device(self.now+2)['status'], 'up')
+        self.monitor.apply_powers({'lab:1': 'down'}, self.now+3)
+        self.assertEqual(self.device(self.now+3)['status'], 'down')
+
+    def test_restart_prunes_old_known_uid_only_after_two_complete_inventories(self):
+        atomic(self.root/'json/live_known.json', ['lab:1', 'lab:18'])
+        restored = LiveMonitor(self.root, settings={'merge_full_snapshot': False})
+        self.addCleanup(restored.stop)
+        restored.reconcile({'lab:1': item()}, self.now)
+        self.assertIn('lab:18', restored.known)
+        restored.reconcile({'lab:1': item()}, self.now+30)
+        self.assertNotIn('lab:18', restored.known)
+        restored.reconcile({'lab:1': item(), 'lab:18': {**item('lab:18', 'VPC9'), 'type': 'host'}}, self.now+60)
+        added = [e for e in restored.events if e['event_type'] == 'DEVICE_ADDED']
+        self.assertEqual([e['device_uid'] for e in added], ['lab:18'])
 
     def test_running_vpc_is_up_before_first_gateway_probe(self):
         self.monitor.reconcile({'lab:1': {**item(), 'type': 'host', '_raw': {'template': 'vpcs'}}}, self.now)

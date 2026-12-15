@@ -230,6 +230,155 @@ def build_answer_context(root: Path, query: str, live=None, history=None, *, now
     return context, sources, rag_hits
 
 
+def compact_qwen_context(context: dict, query: str) -> str:
+    """Bound the evidence sent to the Qwen server's 6144 input-token window.
+
+    Prefer current EVE status for status questions and selected configuration for
+    configuration questions. RAG stays reference material, never live evidence.
+    """
+    folded = normalize_text(query)
+    names = _named_devices(query, context)
+    status_question = bool(re.search(r'\b(?:down|up|status)\b', folded)) or any(
+        word in folded for word in ('trang thai', 'tinh trang', 'thiet bi nao'))
+    port_question = bool(re.search(r'\b(?:cong|ports?|interfaces?)\b', folded))
+    config_question = (bool(names) and not status_question) or any(word in folded for word in
+        ('cau hinh', 'ospf', 'route', 'ip ', 'vlan', 'nat', 'firewall', 'gateway', 'subnet'))
+    port_status_question = status_question and port_question
+    troubleshooting_question = _mentions(query, ('lỗi', 'sự cố', 'nguyên nhân', 'vì sao',
+        'tại sao', 'chẩn đoán', 'khắc phục', 'cảnh báo', 'troubleshoot'))
+    interface_config_question = port_question or bool(re.search(r'\b(?:ip|subnet|vlan)\b', folded))
+    ospf_question = 'ospf' in folded
+    route_question = 'route' in folded or 'dinh tuyen' in folded
+    nat_question = 'nat' in folded
+    firewall_question = 'firewall' in folded
+    gateway_question = 'gateway' in folded
+    config = context['configuration']
+    observed = context['eve_observations']
+    result = {
+        'question_scope': 'EVE port status' if port_status_question else
+                          'EVE status' if status_question else 'collected configuration' if config_question else 'general',
+        'observed_for_request_at': context['observed_for_request_at'],
+        'configuration': {k: config.get(k) for k in ('source', 'error', 'freshness', 'collection_interval_seconds')},
+        'eve_observations': {k: observed.get(k) for k in ('source', 'available', 'freshness', 'status_interval_seconds')},
+    }
+    devices = observed.get('devices') or []
+    if status_question or names:
+        selected = [d for d in devices if not names or str(d.get('name') or '').casefold() in names]
+        rows = []
+        for device in selected:
+            row = {k: device.get(k) for k in ('name', 'status', 'power_status', 'status_reason',
+                                              'live_last_checked', 'status_freshness', 'config_status', 'config_updated_at')
+                   if device.get(k) is not None}
+            if port_status_question and names:
+                ports = device.get('interfaces') or []
+                row['ports'] = [{k: port.get(k) for k in ('name', 'status', 'connected_to')
+                                 if port.get(k) is not None} for port in ports[:16]]
+                if len(ports) > 16:
+                    row['omitted_port_count'] = len(ports) - 16
+            elif port_status_question or names or str(device.get('status') or '').lower() in ('down', 'unknown'):
+                row['problem_ports'] = [{k: port.get(k) for k in ('name', 'status', 'connected_to') if port.get(k) is not None}
+                                        for port in device.get('interfaces') or []
+                                        if str(port.get('status') or '').lower() in ('down', 'unknown')][:8]
+            rows.append(row)
+        result['eve_observations']['device_count'] = len(devices)
+        result['eve_observations']['devices'] = rows
+    if config_question:
+        nodes = config.get('nodes') or []
+        selected = [node for node in nodes if isinstance(node, dict) and
+                    (not names or str(node.get('name') or '').casefold() in names)]
+        if names:
+            fields = ('id', 'name', 'type', 'os', 'interfaces', 'ospf', 'static_routes',
+                      'gateways', 'nat_rules', 'firewall_rules')
+            records = []
+            for node in selected[:2]:
+                focused = any((interface_config_question, ospf_question, route_question,
+                               nat_question, firewall_question, gateway_question))
+                if focused:
+                    wanted = ['id', 'name', 'type']
+                    if ospf_question or route_question:
+                        wanted.append('ospf')
+                    if route_question:
+                        wanted.append('static_routes')
+                    if gateway_question:
+                        wanted.append('gateways')
+                    if nat_question:
+                        wanted.append('nat_rules')
+                    if firewall_question:
+                        wanted.append('firewall_rules')
+                    record = {k: node[k] for k in wanted if k in node}
+                    if interface_config_question:
+                        ports = node.get('interfaces') or []
+                        record['interfaces'] = [{k: port[k] for k in
+                            ('name', 'ip_address', 'subnet_mask', 'vlan_id', 'connected_to', 'status')
+                            if k in port} for port in ports[:16] if isinstance(port, dict)]
+                        if len(ports) > 16:
+                            record['omitted_port_count'] = len(ports) - 16
+                else:
+                    record = {k: node[k] for k in fields if k in node}
+                if len(json.dumps(record, ensure_ascii=False)) > 2200 and not focused:
+                    # Preserve device identity and the most useful configuration
+                    # fields; report that the full record was omitted.
+                    record = {k: node[k] for k in ('id', 'name', 'type', 'ospf', 'static_routes', 'gateways') if k in node}
+                    ports = node.get('interfaces') or []
+                    record['interfaces'] = [{k: p[k] for k in ('name', 'ip', 'ipv4', 'status', 'vlan_id') if k in p}
+                                            for p in ports[:12] if isinstance(p, dict)]
+                    record['detail_limited'] = True
+                records.append(record)
+            result['configuration']['nodes'] = records
+        else:
+            result['configuration']['node_names'] = [str(n.get('name') or n.get('id') or '')
+                                                     for n in selected if isinstance(n, dict)]
+            result['configuration']['detail_limited'] = 'Ask about a named device for detailed configuration.'
+    hits = (context.get('rag_knowledge') or {}).get('matches') or []
+    if hits and (not port_status_question or troubleshooting_question) and (
+            status_question or config_question or RULE_ID_RE.search(query) or _mentions(query, ISSUE_WORDS)):
+        result['rag_knowledge'] = {'role': 'reference_only_not_current_observation',
+            'matches': [{k: hit.get(k) for k in ('rule_id', 'title', 'runtime_adapter', 'category')}
+                        | {'excerpt': str(hit.get('text') or '')[:350]} for hit in hits[:2]]}
+    # Keep the complete JSON well formed; remove lower-priority details if needed.
+    def serialized():
+        return json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+    if len(serialized()) > 5000 and result.get('rag_knowledge'):
+        result['rag_knowledge']['matches'] = result['rag_knowledge']['matches'][:1]
+    if len(serialized()) > 5000 and result['eve_observations'].get('devices'):
+        result['eve_observations']['devices'] = [
+            {k: d.get(k) for k in ('name', 'status', 'power_status', 'live_last_checked',
+                                  'ports', 'omitted_port_count', 'problem_ports') if k in d}
+            for d in result['eve_observations']['devices']]
+        result['eve_observations']['detail_limited'] = True
+    if len(serialized()) > 5000 and 'nodes' in result['configuration']:
+        result['configuration']['nodes'] = [{k: node.get(k) for k in ('name', 'id', 'type', 'ospf', 'static_routes') if k in node}
+                                            for node in result['configuration']['nodes']]
+        result['configuration']['detail_limited'] = True
+    if len(serialized()) > 5000 and port_status_question:
+        for device in result['eve_observations'].get('devices', []):
+            if 'ports' in device:
+                device['ports'] = [{k: port.get(k) for k in ('name', 'status') if k in port}
+                                   for port in device['ports']]
+        result['eve_observations']['detail_limited'] = True
+    if len(serialized()) > 5000:
+        result['eve_observations']['devices'] = [{k: d.get(k) for k in ('name', 'status', 'power_status', 'live_last_checked') if k in d}
+                                                 for d in result['eve_observations'].get('devices', [])]
+        result['eve_observations']['detail_limited'] = True
+    if len(serialized()) > 5000:
+        result.pop('rag_knowledge', None)
+        result['rag_omitted_for_input_limit'] = True
+    if len(serialized()) > 5000:
+        result['configuration'].pop('nodes', None)
+        result['configuration']['detail_limited'] = True
+    rows = result['eve_observations'].get('devices', [])
+    if len(serialized()) > 5000 and rows:
+        result['eve_observations']['devices'] = [{k: d.get(k) for k in ('name', 'status') if k in d} for d in rows]
+        result['eve_observations']['detail_limited'] = True
+    while len(serialized()) > 5000 and result['eve_observations'].get('devices'):
+        result['eve_observations']['devices'].pop()
+        result['eve_observations']['omitted_device_count'] = len(rows) - len(result['eve_observations']['devices'])
+    if len(serialized()) > 5000:
+        result['configuration'].pop('node_names', None)
+        result['configuration']['detail_limited'] = True
+    return serialized()
+
+
 def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None, provider='openai'):
     if provider not in ('openai', 'qwen'):
         raise ValueError('provider must be openai or qwen')
@@ -249,7 +398,15 @@ def answer_live(query: str, *, root: Path, live=None, history=None, use_llm=None
     context, sources, rag_hits = build_answer_context(root, query, live, history, base_context=context)
     if not context["configuration"]["nodes"] and not context["eve_observations"]["devices"] and not rag_hits:
         return result("Chưa có cấu hình Auto_Collect hoặc quan sát EVE để trả lời. Kiểm tra collector.", "missing_live_data", {"status": "missing_data"})
-    text, meta = call_llm(query, json.dumps(context, ensure_ascii=False), history=history, root=root, provider=provider)
+    grounded_context = compact_qwen_context(context, query) if provider == 'qwen' else json.dumps(context, ensure_ascii=False)
+    if provider == 'qwen':
+        sent_ids = {hit.get('rule_id') for hit in
+                    (json.loads(grounded_context).get('rag_knowledge') or {}).get('matches', [])}
+        rag_hits = [hit for hit in rag_hits if hit.get('rule_id') in sent_ids]
+        if 'rag' in sources:
+            sources['rag']['count'] = len(rag_hits)
+            sources['rag']['rule_ids'] = [hit['rule_id'] for hit in rag_hits]
+    text, meta = call_llm(query, grounded_context, history=history, root=root, provider=provider)
     if not text:
         label = 'Qwen' if provider == 'qwen' else 'OpenAI GPT-6.2 Sol'
         answer = f'Không gọi được {label}. ' + meta.get('error', 'Xem lỗi tại terminal chạy app.py.')

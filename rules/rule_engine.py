@@ -10,7 +10,7 @@ import ipaddress
 import json
 from pathlib import Path
 from typing import Any
-from comparator.normalizer import to_network_model, is_unknown, is_unspecified_ip, interface_id, node_id
+from comparator.normalizer import to_network_model, is_unknown, is_unspecified_ip, interface_id, node_id, host_instance_key, observed_mac
 
 RULES_PATH = Path(__file__).with_name('rules.json')
 
@@ -60,7 +60,7 @@ class NetworkRuleEngine:
             )
 
     def add(self, rid: str, status: str, device: str, field: str,
-            expected: Any, actual: Any, message: str, recommendation: str = '') -> None:
+            expected: Any, actual: Any, message: str, recommendation: str = '', **metadata) -> None:
         rule = self.defs.get(rid)
         if not rule: return
         finding = {'rule_id':rid, 'category':rule['category'], 'status':status,
@@ -70,6 +70,7 @@ class NetworkRuleEngine:
         if status in ('FAIL','WARNING'):
             finding['incident_key'] = f'{rid}:{device}:{field}'
         if recommendation: finding['recommendation'] = recommendation
+        finding.update(metadata)
         self.checks.append(finding)
 
     def eq(self, rid: str, dev: str, field: str, expected: Any, actual: Any,
@@ -464,19 +465,62 @@ class NetworkRuleEngine:
                 self.add('NET-NODE-002','INFO',ident,'node',None,'present','Node moi chua co trong baseline')
         expected_hosts = en.get('end_devices', {}).get('hosts') or {}
         actual_hosts = an.get('end_devices', {}).get('hosts') or {}
-        for hid, host in actual_hosts.items():
+        approved_names = set()
+        def baseline_identity_match(item):
+            host = item[1]
+            expected = expected_hosts.get(node_id(host.get('name')))
+            if expected:
+                if expected.get('uid') and expected['uid'] == host.get('uid'):
+                    return 0
+                if observed_mac(expected) and observed_mac(expected) == observed_mac(host):
+                    return 0
+            return 1
+        for hid, host in sorted(actual_hosts.items(), key=baseline_identity_match):
             name = str(host.get('name') or hid)
-            if hid not in expected_hosts:
+            canonical_name = node_id(name)
+            expected = expected_hosts.get(canonical_name)
+            uid, mac = host.get('uid'), observed_mac(host)
+            identity = {'device_uid': uid, 'mac_address': mac,
+                        'incident_key': 'NET-NODE-002:' + host_instance_key(host) + ':host'}
+            # Preserve old name-only incident keys for offline snapshots that
+            # contain neither a runtime UID nor a collected MAC.
+            if not uid and not mac:
+                identity['incident_key'] = f'NET-NODE-002:{name}:host'
+            approved = expected is not None and canonical_name not in approved_names
+            identity_basis = 'presence'
+            if approved and expected.get('uid') and uid:
+                approved = expected['uid'] == uid
+                identity_basis = 'uid'
+            elif approved and observed_mac(expected) and mac:
+                approved = observed_mac(expected) == mac
+                if not approved:
+                    identity_basis = 'mac'
+            actual_identity = {'presence': 'present', 'device_uid': uid, 'mac_address': mac}
+            if identity_basis == 'mac':
+                actual_identity['identity_basis'] = 'mac'
+            if host.get('observation_episode'):
+                actual_identity['observation_episode'] = host['observation_episode']
+            if not approved:
                 self.add('NET-NODE-002', 'WARNING', name, 'host', 'approved end device in baseline',
-                         'present outside baseline', 'Phát hiện end device lạ — chưa có trong baseline',
-                         'Xác minh thiết bị và quyền kết nối; chỉ cập nhật baseline sau khi được chấp thuận.')
+                         actual_identity, 'Phát hiện end device lạ — chưa có trong baseline' if expected is None else
+                         'Phát hiện end device lạ — trùng tên nhưng khác định danh baseline',
+                         'Xác minh thiết bị và quyền kết nối; chỉ cập nhật baseline sau khi được chấp thuận.', **identity)
             else:
+                approved_names.add(canonical_name)
                 self.add('NET-NODE-002', 'PASS', name, 'host', 'approved end device in baseline',
-                         'approved end device in baseline', 'End device đã có trong baseline')
+                         actual_identity, 'End device đã có trong baseline', **identity)
+                if identity_basis == 'uid' and observed_mac(expected) and mac and observed_mac(expected) != mac:
+                    self.add('NET-NODE-002', 'NEEDS_REVIEW', name, 'host.mac_address', observed_mac(expected), mac,
+                        'UID đã có trong baseline nhưng MAC thay đổi; cần xác minh thay đổi định danh.', device_uid=uid)
         # Supplied only by live monitoring after confirmed inventory removal.
-        for name in removed_end_devices:
-            if node_id(name) not in actual_hosts:
-                self.add('NET-NODE-002', 'PASS', name, 'host', 'absent', 'absent',
+        for removed in removed_end_devices:
+            if isinstance(removed, dict):
+                self.add('NET-NODE-002', 'PASS', removed['device'], 'host', 'absent',
+                         {'presence': 'absent', 'device_uid': removed.get('device_uid'), 'mac_address': removed.get('mac_address')},
+                         removed.get('resolution_message') or 'End device lạ đã được gỡ khỏi topology EVE',
+                         incident_key=removed['incident_key'], device_uid=removed.get('device_uid'), mac_address=removed.get('mac_address'))
+            elif node_id(removed) not in actual_hosts:
+                self.add('NET-NODE-002', 'PASS', removed, 'host', 'absent', 'absent',
                          'End device lạ đã được gỡ khỏi topology EVE')
         self._vpc_gateway_checks(a)
         self._duplicates(a)

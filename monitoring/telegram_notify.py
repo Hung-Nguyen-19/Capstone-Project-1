@@ -50,12 +50,16 @@ def vietnam_time(value=None):
 
 def notification_text(notice):
     record = notice['record']
-    lines = ['TopoNetAI - CẢNH BÁO MỚI',
+    lines = ['TopoNetAI - ' + ('SỰ CỐ VẪN TỒN TẠI' if notice.get('notificationKind') == 'reminder' else 'CẢNH BÁO MỚI'),
              'Mức độ: ' + str(record.get('severity') or 'warning').upper(),
              'Thiết bị: ' + str(record.get('device') or 'Network scope'),
-             'Trạng thái: ' + str(record.get('state') or record.get('event_type') or 'FINDING'),
+             'Trạng thái: ' + str('SOLVED' if record.get('state') == 'RESOLVED' else record.get('state') or record.get('event_type') or 'FINDING'),
              'Nội dung: ' + str(record.get('message') or record.get('field') or 'Sự cố cần kiểm tra')]
     related = record.get('related_alerts') or []
+    if record.get('device_uid'):
+        lines.append('Node UID: ' + str(record['device_uid']))
+    if record.get('mac_address'):
+        lines.append('MAC: ' + str(record['mac_address']))
     if len(related) > 1:
         lines.append('Sự kiện liên quan: ' + str(len(related)))
     if record.get('rule_id'):
@@ -64,7 +68,7 @@ def notification_text(notice):
         lines.append('Trường: ' + str(record['field']))
     if record.get('incident_id'):
         lines.append('Incident: ' + str(record['incident_id']))
-    lines.append('Thời gian phát hiện: ' + vietnam_time(notice.get('timestamp')))
+    lines.append(('Xác nhận vẫn tồn tại: ' if notice.get('notificationKind') == 'reminder' else 'Thời gian phát hiện: ') + vietnam_time(notice.get('timestamp')))
     # Plain text avoids treating device names/messages as Telegram markup.
     return '\n'.join(lines)[:3800]
 

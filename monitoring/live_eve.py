@@ -17,6 +17,7 @@ from urllib.parse import quote, urlparse
 
 import nettopoai_auto_collect_json_main as c
 from .observations import CollectionDeferred
+from .diagnostics import create_diagnostics
 
 
 def state(value):
@@ -34,8 +35,9 @@ def flatten(doc):
 
 
 class EveAdapter:
-    def __init__(self, settings):
+    def __init__(self, settings, *, diagnostics=None):
         self.settings = settings
+        self.diagnostics = diagnostics if diagnostics is not None else create_diagnostics()
         host = settings.get('eve_host') or c.HOST
         self.base = host.rstrip('/') if '://' in host else 'http://' + host
         self.host = urlparse(self.base).hostname
@@ -88,6 +90,7 @@ class EveAdapter:
         with self._api_slot(power):
             for attempt in range(2):
                 if not self.authenticated:
+                    self.diagnostics.info('[EVE-AUTH] Logging in for %s request %s', 'power' if power else 'topology', suffix)
                     login = self.session.post(self.base + '/api/auth/login', json={
                         'username': self.settings.get('eve_user') or c.USER,
                         'password': self.settings.get('eve_password') or c.PASSWORD,
@@ -101,6 +104,7 @@ class EveAdapter:
                 auth_lost = r.status_code in (401, 403, 412) or any(
                     marker in detail.lower() for marker in ('unauthorized', 'session timed out', 'not authenticated'))
                 if auth_lost and attempt == 0:
+                    self.diagnostics.warning('[EVE-AUTH] Request %s rejected (HTTP %s); retrying with a new login', suffix, r.status_code)
                     # EVE-NG commonly reports an expired/replaced login as
                     # HTTP 412, not 401.  Reset the cookie and login again so
                     # the power/topology loops do not remain UNKNOWN forever.
@@ -111,6 +115,7 @@ class EveAdapter:
                     raise RuntimeError(f'EVE API {r.status_code} for {suffix}: {detail}')
                 obj = r.json()
                 if obj.get('status') in ('error', 'fail'):
+                    self.diagnostics.warning('[EVE-AUTH] Request %s returned API %s; next request will require login', suffix, obj.get('status'))
                     self.authenticated = False
                     raise RuntimeError('EVE API returned an unsuccessful response')
                 return obj.get('data', obj)
@@ -195,7 +200,7 @@ class EveAdapter:
         pattern = rb'(?m)^[^\r\n ]+[>#]\s*$'
         # Use one multiline flag at the beginning (Python 3.11+ requires this).
         if vpc:
-            pattern = rb'(?m)^[^\r\n ]+>\s*$'
+            pattern = c.VPCS_PROMPT
         deadline = time.monotonic() + timeout
         text = ''
         while time.monotonic() < deadline:
@@ -219,8 +224,11 @@ class EveAdapter:
             admin, oper, protocol = (row.get(k) for k in ('admin_status', 'oper_status', 'protocol_status'))
             observed = 'down' if 'down' in (admin, oper, protocol) else 'up' if oper == protocol == 'up' else 'unknown'
             key = c.key_name(raw_name)
+            if row['ip'] is not None:
+                ipaddress.IPv4Address(row['ip'])
             ports[key] = observed
             details[key] = {k: row[k] for k in ('admin_status', 'oper_status', 'protocol_status')}
+            details[key]['ip_address'] = row['ip'] if row['ip'] is not None else 'unassigned'
         if not ports:
             raise ValueError('CLI response has no interface rows')
         return {'reachable': True, 'ports': ports, 'port_details': details, 'reason': 'CLI / show ip interface brief'}
@@ -232,12 +240,14 @@ class EveAdapter:
         if not lock.acquire(blocking=False):
             return None  # Config owns this console. Never interleave CLI commands.
         self.probe_request(uid).clear()
+        step = 'open console'
         try:
             kind = ' '.join(str(n.get(key) or '') for key in ('template', 'type', 'icon', 'image')).lower()
             if c.is_pfsense_node(n):
                 endpoint = {k.lower(): v for k, v in c.PFSENSE_SSH.items()}.get(n['name'].lower())
                 if not endpoint:
                     return {'reachable': None, 'ports': {}, 'reason': 'Chưa có SSH mapping cho pfSense'}
+                step = 'SSH / ifconfig'
                 output = c.read_ssh_shell(endpoint[0], int(endpoint[1]), c.PFSENSE_USER, c.PFSENSE_PASSWORD,
                                           c.PFSENSE_KEY_FILE, c.SSH_KNOWN_HOSTS, timeout=4,
                                           commands={'ifconfig': 'ifconfig -a'})
@@ -258,10 +268,18 @@ class EveAdapter:
                 return {'reachable': None, 'ports': {}, 'reason': 'Chưa có bộ kiểm tra cho loại thiết bị này'}
             tn = self._console(uid, n)
             tn.read_very_eager()  # discard stale console text before sending a fresh command
+            step = 'console prompt'
             self._command(tn, '', vpc='vpc' in kind)
             if 'vpc' in kind:
+                step = 'show ip'
                 out = self._command(tn, 'show ip', vpc=True)
                 cfg = c.parse_vpc_structured(out)
+                addressing = {}
+                if cfg.get('ip_addresses'):
+                    address = cfg['ip_addresses'][0]
+                    addressing = {'ip_address': address['address'], 'subnet': str(ipaddress.IPv4Network('0.0.0.0/' + str(address['prefix_length'])).netmask)}
+                if cfg.get('gateway') is not None:
+                    addressing['gateway'] = cfg['gateway']
                 # ``show ip`` is the live source.  The fallback is useful for
                 # VPCS consoles that omit GATEWAY in their prompt output while
                 # the saved config already contains the intended gateway.
@@ -269,16 +287,22 @@ class EveAdapter:
                 try:
                     target = str(ipaddress.IPv4Address(gateway))
                 except (ValueError, TypeError):
-                    return {'reachable': True, 'ports': {'eth0': 'unknown'}, 'reason': 'VPCS chưa có gateway', 'gateway_probe': {'status': 'unknown'}}
+                    return {'reachable': True, 'ports': {'eth0': 'unknown'}, 'host_addressing': addressing, 'reason': 'VPCS chưa có gateway', 'gateway_probe': {'status': 'unknown'}}
                 if target == '0.0.0.0':
-                    return {'reachable': True, 'ports': {'eth0': 'unknown'}, 'reason': 'VPCS chưa có gateway', 'gateway_probe': {'status': 'unknown', 'target': target}}
-                out = self._command(tn, 'ping ' + target + ' -c 2', vpc=True, timeout=4)
+                    return {'reachable': True, 'ports': {'eth0': 'unknown'}, 'host_addressing': addressing, 'reason': 'VPCS chưa có gateway', 'gateway_probe': {'status': 'unknown', 'target': target}}
+                step = c.vpcs_gateway_ping_command(target)
+                # Bound the ping itself, but leave room for ARP and a slow VM
+                # to return its prompt. This is a ceiling, not a fixed sleep.
+                out = self._command(tn, step, vpc=True, timeout=8)
                 probe = c.classify_gateway_ping(out, target)
-                return {'reachable': True, 'ports': {'eth0': 'up' if probe == 'reachable' else 'down' if probe == 'unreachable' else 'unknown'}, 'gateway_probe': {'status': probe, 'target': target},
+                return {'reachable': True, 'host_addressing': addressing, 'ports': {'eth0': 'up' if probe == 'reachable' else 'down' if probe == 'unreachable' else 'unknown'}, 'gateway_probe': {'status': probe, 'target': target},
                         'reason': 'VPCS gateway probe'}
-            out = self._command(tn, 'show ip interface brief')
+            step = 'show ip interface brief'
+            out = self._command(tn, step)
             return self.interface_observation(out)
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                self.diagnostics.warning('[PROBE] CLI timeout for UID %s while reading %s', uid, step)
             self.drop_console(uid)
             # Authentication/parser failures are not evidence of power off.
             return {'reachable': None, 'ports': {}, 'reason': 'Kiểm tra chưa thành công: ' + type(exc).__name__}
@@ -305,11 +329,13 @@ class EveAdapter:
                 if prompt.rstrip().endswith('>'):
                     self._command(tn, 'enable')
                 self._command(tn, 'terminal length 0')
-                output = self._command(tn, command, timeout=6 if command == 'show interfaces' else 4)
+                timeout = 12 if str(device.get('name')).lower() == 'server_farm' and command in ('show running-config', 'show interfaces') else 6 if command == 'show interfaces' else 4
+                output = self._command(tn, command, timeout=timeout)
                 if command == 'show ip interface brief' and self.port_observer:
                     self.port_observer(device, self.interface_observation(output))
                 return output
             except Exception:
+                self.diagnostics.warning('[CONFIG] CLI collection failed for UID %s while reading %s', uid, command)
                 self.drop_console(uid)
                 raise
 
@@ -329,14 +355,22 @@ class EveAdapter:
                     self.drop_console(uid)
                     commands = c.vpc_commands(self.host, n['console_port'], probe_gateway=True)
             elif any(x in kind for x in ('iol', 'ios', 'vios', 'viosl2', 'dynamips', 'c7200', 'c3725', 'c2691')):
-                commands = c.console_commands(self.host, n['console_port'],
-                                              command_runner=lambda cmd: self._config_command(device, cmd))
+                if str(device.get('name')).lower() == 'server_farm':
+                    # Router acting as a server: collect its actual host fields,
+                    # without requiring switch-only/OSPF diagnostic commands.
+                    commands = {cmd: self._config_command(device, cmd) for cmd in
+                        ('show ip interface brief', 'show running-config', 'show ip route', 'show interfaces')}
+                    if 'interface ' not in commands['show running-config'] and 'version ' not in commands['show running-config']:
+                        raise RuntimeError('No usable running-config returned from IOS server')
+                else:
+                    commands = c.console_commands(self.host, n['console_port'],
+                                                  command_runner=lambda cmd: self._config_command(device, cmd))
             else:
                 raise RuntimeError('Chưa có collector cấu hình cho loại thiết bị này')
             n['config'] = {'status': 'ok', 'commands': commands, 'error': None}
             c.enrich_nodes([n])
             n['device_interfaces'] = c.build_device_interfaces(n)
-        converted = flatten(c.build_manual_format(raw))
+        converted = flatten(c.build_manual_format(raw, selected_uid=uid))
         obj = next(x for x in converted if x['name'] == device['name'])
         obj['type'] = device['type']
         return obj

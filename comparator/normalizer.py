@@ -70,7 +70,7 @@ def is_unknown(v: Any) -> bool:
 
 
 def is_unspecified_ip(v: Any) -> bool:
-    return is_unknown(v) or str(v).strip() == '0.0.0.0'
+    return is_unknown(v) or str(v).strip().lower() in ('0.0.0.0', 'unassigned')
 
 
 def _array(value: Any, identity: str = 'name') -> list[dict]:
@@ -203,14 +203,40 @@ def _ospf(raw: Any) -> dict | None:
     }
 
 
+def observed_mac(host: dict) -> str | None:
+    if host.get('mac_collection_status') == 'not_observed':
+        return None
+    value = re.sub(r'[^0-9a-f]', '', str(host.get('mac_address') or host.get('mac') or '').lower())
+    if len(value) != 12 or value in ('000000000000', 'ffffffffffff'):
+        return None
+    return ':'.join(value[i:i+2] for i in range(0, 12, 2))
+
+
+def host_instance_key(host: dict) -> str:
+    uid = host.get('observation_uid') or host.get('uid') or host.get('device_uid')
+    if uid:
+        return 'uid=' + str(uid)
+    mac = observed_mac(host)
+    return 'mac=' + mac if mac else 'name=' + node_id(host.get('name') or host.get('device'))
+
+
 def _hosts(raw: Any) -> dict[str, dict]:
     hosts = {}
     for h in _array(raw):
         name = h.get('name', h.get('id'))
         if not name: continue
         addr, mask = ip_mask(h.get('ip',h.get('ip_address')),h.get('subnet',h.get('subnet_mask')))
-        hosts[node_id(name)] = {
+        key = node_id(name)
+        if key in hosts:
+            # Keep the legacy name key for the first host, but never overwrite
+            # a distinct node merely because EVE gave it the same display name.
+            key += '@' + host_instance_key(h)
+            while key in hosts:
+                key += '#'
+        hosts[key] = {
             'name': str(name), 'ip': addr, 'subnet': mask, 'gateway': h.get('gateway'), 'gateway_probe': h.get('gateway_probe'),
+            'uid': h.get('observation_uid') or h.get('uid'), 'mac_address': observed_mac(h),
+            'observation_episode': h.get('observation_episode'),
             'status': h.get('status'), 'collection_status': h.get('collection_status'),
             'interfaces': _interfaces(h.get('interfaces')), 'static_routes': _routes(h.get('static_routes')),
         }

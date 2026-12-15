@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from chatbot.chatbot_service import ask_chatbot
-from chatbot.realtime_chat import build_live_context, build_answer_context
+from chatbot.realtime_chat import build_live_context, build_answer_context, compact_qwen_context
 from dashboard.llm_client import get_llm_config, save_llm_settings, call_llm, MODEL, BASE_URL
 
 
@@ -65,6 +65,56 @@ class LiveChatTests(unittest.TestCase):
         row = context["eve_observations"]["devices"][0]
         self.assertEqual(row["status"], "unknown")
         self.assertEqual(row["interfaces"][0]["status"], "unknown")
+
+    def test_qwen_context_keeps_eve_status_and_bounded_rag(self):
+        context = build_live_context(self.root, self.live, now=self.now)
+        context['configuration']['nodes'][0]['huge_config'] = 'x' * 50000
+        context['rag_knowledge'] = {'matches': [
+            {'rule_id': 'NET-IF-001', 'title': 'Cổng mạng', 'category': 'IFX',
+             'runtime_adapter': 'NET-IF-001', 'text': 'Kiểm tra cổng. ' * 200}]}
+        status = json.loads(compact_qwen_context(context, 'R1 đang DOWN?'))
+        self.assertLessEqual(len(compact_qwen_context(context, 'R1 đang DOWN?')), 5000)
+        self.assertEqual(status['eve_observations']['devices'][0]['status'], 'down')
+        self.assertNotIn('huge_config', json.dumps(status))
+        self.assertEqual(status['rag_knowledge']['matches'][0]['rule_id'], 'NET-IF-001')
+        self.assertEqual(status['rag_knowledge']['role'], 'reference_only_not_current_observation')
+
+    def test_qwen_port_status_uses_all_live_ports_without_unrelated_config_or_rag(self):
+        self.live['devices'][0]['interfaces'].append({'name': 'e1', 'status': 'up',
+                                                       'connected_to': 'SW1'})
+        context = build_live_context(self.root, self.live, now=self.now)
+        context['configuration']['nodes'][0]['ospf'] = {'routes': 'x' * 20000}
+        context['rag_knowledge'] = {'matches': [{'rule_id': 'NET-IF-001',
+            'title': 'Reference', 'category': 'IFX', 'text': 'x' * 1000}]}
+        evidence = json.loads(compact_qwen_context(context, 'Kiểm tra trạng thái các cổng của R1'))
+        self.assertEqual(evidence['question_scope'], 'EVE port status')
+        self.assertEqual(evidence['eve_observations']['devices'][0]['ports'], [
+            {'name': 'e0', 'status': 'down'},
+            {'name': 'e1', 'status': 'up', 'connected_to': 'SW1'}])
+        self.assertNotIn('nodes', evidence['configuration'])
+        self.assertNotIn('rag_knowledge', evidence)
+        self.assertLessEqual(len(json.dumps(evidence, ensure_ascii=False, separators=(',', ':'))), 5000)
+
+    def test_qwen_network_port_question_includes_down_port_on_up_device(self):
+        self.live['devices'][0]['status'] = 'up'
+        self.live['devices'][0]['interfaces'] = [{'name': 'e0', 'status': 'up'},
+                                                  {'name': 'e1', 'status': 'down'}]
+        context = build_live_context(self.root, self.live, now=self.now)
+        evidence = json.loads(compact_qwen_context(context, 'Cổng nào đang DOWN trên EVE?'))
+        self.assertEqual(evidence['question_scope'], 'EVE port status')
+        self.assertEqual(evidence['eve_observations']['devices'][0]['problem_ports'],
+                         [{'name': 'e1', 'status': 'down'}])
+
+    def test_qwen_ip_question_keeps_ip_without_unrelated_ospf(self):
+        context = build_live_context(self.root, self.live, now=self.now)
+        node = context['configuration']['nodes'][0]
+        node['ospf'] = {'routes': 'x' * 20000}
+        node['interfaces'] = [{'name': 'e0', 'ip_address': '10.0.0.1',
+                               'subnet_mask': '255.255.255.0', 'status': 'up'}]
+        evidence = json.loads(compact_qwen_context(context, 'IP của R1 là gì?'))
+        record = evidence['configuration']['nodes'][0]
+        self.assertEqual(record['interfaces'][0]['ip_address'], '10.0.0.1')
+        self.assertNotIn('ospf', record)
 
     def test_failed_api_preserves_error_without_report_fallback(self):
         with patch("chatbot.realtime_chat.call_llm", return_value=(None, {"status": "api_error", "error": "HTTP 429"})):

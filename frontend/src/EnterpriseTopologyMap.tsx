@@ -41,9 +41,13 @@ const alias = (name: string) => {
   const key = String(name || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
   if (key === 'it') return 'vpc_it'
   if (key === 'kt') return 'vpc_kt'
-  if (key === 'guess' || key === 'guest') return 'vpc_guess'
+  if (key === 'guess' || key === 'guest' || key === 'vpc_guest') return 'vpc_guess'
   return key
 }
+
+const preferredPositionsByAlias = new Map(
+  Object.entries(PREFERRED_POSITIONS).map(([name, position]) => [alias(name), position]),
+)
 
 const parsePeer = (text: unknown): { peer: string; port: string | null } => {
   if (typeof text !== 'string') return { peer: '', port: null }
@@ -103,7 +107,7 @@ export function positionDevices(devices: Item[], edges: string[][] = []): Device
   const points = new Map<string, DevicePoint>()
   const occupied = (x: number, y: number) => [...points.values()].some((p) => Math.hypot(p.x - x, p.y - y) < 115)
   devices.forEach((device) => {
-    const fixed = PREFERRED_POSITIONS[String(device.name)]
+    const fixed = PREFERRED_POSITIONS[String(device.name)] || preferredPositionsByAlias.get(alias(String(device.name)))
     if (fixed) points.set(String(device.name), { device, x: fixed[0], y: fixed[1] })
   })
 

@@ -82,6 +82,9 @@ CANONICAL = {
     "bo2": ("bo2", "BO2", "router"),
     "bo3": ("bo3", "BO3", "router"),
     "hs": ("switch_hs", "HS", "l2_switch"),
+    "sw1": ("sw1", "Sw1", "l2_switch"),
+    "sw2": ("sw2", "Sw2", "l2_switch"),
+    "sw3": ("sw3", "Sw3", "l2_switch"),
 }
 HOST_NAMES = {"it": "VPC_IT", "kt": "VPC_KT", "guess": "VPC_GUESS"}
 
@@ -365,6 +368,17 @@ def classify_gateway_ping(output, target):
         return 'unreachable'
     return 'unknown'
 
+# VPCS redraws its prompt with an extra CR before the name (e.g.
+# b'\r\n\rVPCS> '). Match raw Telnet bytes, before CR normalization.
+VPCS_PROMPT = rb'(?m)^\r*[^\r\n>]+>[ \t]*\r?$'
+
+
+def vpcs_gateway_ping_command(target):
+    # Two packets, 1 s response budget each, 200 ms between packets.
+    # Shared by live probes and full collection so their checks agree.
+    return f'ping {target} -c 2 -w 1000 -i 200'
+
+
 def vpc_commands(host, port, *, probe_gateway=False):
     with Telnet(host, port, timeout=10) as tn:
         def read(seconds):
@@ -402,9 +416,8 @@ def vpc_commands(host, port, *, probe_gateway=False):
         probe['target'] = target
 
         try:
-            tn.write(f'ping {target} -c 2\r\n'.encode())
-            prompt = rb'(?m)^[^\r\n>]+>[ \t]*\r?$'
-            matched, _, raw = tn.expect([prompt], timeout=12)
+            tn.write((vpcs_gateway_ping_command(target) + '\r\n').encode())
+            matched, _, raw = tn.expect([VPCS_PROMPT], timeout=12)
         except (OSError, EOFError):
             return result
 
@@ -1380,7 +1393,7 @@ def _connected_cisco_server_interfaces(n, link_map, node_names, network_map):
 
 
 def make_host(n, link_map=None, node_names=None, network_map=None):
-    """VPCS normally; Cisco IOS 7200/IOL simulated Server_Farm specifically.
+    """VPCS normally; Cisco IOS routers used as Server_Farm specifically.
 
     Cisco server is still an end_devices.hosts record to preserve baseline schema.
     Its IP/default route/status come from actual Cisco CLI, not the manual plan.
@@ -1393,10 +1406,10 @@ def make_host(n, link_map=None, node_names=None, network_map=None):
     is_ios_server = (name.lower() == 'server_farm' and (
         'show running-config' in commands or
         any(tag in str(n.get(k) or '').lower() for k in ('template','type')
-            for tag in ('dynamips','iol','vios','c7200','7200','ios'))))
+            for tag in ('dynamips','iol','vios','c7200','7200','c3725','c2691','ios'))))
 
     if is_ios_server:
-        # For Cisco 7206/7200 used to emulate Server_Farm, read IOS fields.
+        # For IOS routers used to emulate Server_Farm, read actual CLI fields.
         res['emulation'] = 'cisco_ios_router_as_server'
         res['collection_status'] = config_status
         if config_status != 'ok':
@@ -1462,12 +1475,14 @@ def make_host(n, link_map=None, node_names=None, network_map=None):
             res['collection_error'] = config['error']
     return clean(res)
 
-def build_manual_format(raw):
+def build_manual_format(raw, selected_uid=None):
     names = {n['name']: classify_node(n)[1] for n in raw['nodes']}
     link_map = device_links(raw)
     net_map = {str(x['id']): x for x in raw.get('networks', [])}
     major = []; additional = []; hosts = []
     for n in raw['nodes']:
+        if selected_uid is not None and n.get('uid') != selected_uid:
+            continue
         node_id, label, typ = classify_node(n)
         if typ == 'host':
             hosts.append(make_host(n, link_map, names, net_map))

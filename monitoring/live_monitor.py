@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .observations import CollectionDeferred, apply_port_evidence, merge_port
 from .notifications import AlertNotifier
+from .diagnostics import create_diagnostics, close_diagnostics
+from comparator.normalizer import observed_mac
 
 DEFAULTS = {'enabled': True, 'power_interval': 10, 'status_interval': 10, 'topology_interval': 30,
             'config_interval': 300, 'full_config_interval': 300,
@@ -91,16 +93,22 @@ def manual_document(devices):
     network, hosts = [], []
     for row in devices:
         d = copy.deepcopy(row)
+        if row.get('type') == 'host' and row.get('uid'):
+            d['observation_uid'] = row['uid']
         if d.get('config_stale'):
             # Runtime may be current while the saved IP/VLAN/OSPF configuration
             # is old. Keep identity and fresh runtime facts for the rules, but
             # do not re-stamp cached configuration as new failure evidence.
-            identity = {'id', 'name', 'type', 'status', 'interfaces', 'collection_status', 'collection_error', 'gateway_probe'}
+            identity = {'id', 'name', 'type', 'status', 'interfaces', 'collection_status', 'collection_error', 'gateway_probe', 'observation_uid', 'observation_episode', 'mac_address', 'mac_collection_status'}
             d = {k: v for k, v in d.items() if k in identity}
+            if row.get('host_address_observed_at'):
+                d.update({k: row[k] for k in ('ip_address', 'subnet', 'gateway') if k in row})
             def runtime_port(port):
                 keys = {'name', 'status', 'admin_status', 'oper_status', 'protocol_status',
                         'shutdown', 'connected_to', 'network_id', 'peers', 'vlan_id', 'parent_interface'}
                 result = {k: v for k, v in port.items() if k in keys}
+                if port.get('ipv4_observed_at'):
+                    result['ip_address'] = port.get('ip_address')
                 if 'sub_interfaces' in port:
                     result['sub_interfaces'] = [runtime_port(sub) for sub in port['sub_interfaces']]
                 return result
@@ -117,7 +125,7 @@ def manual_document(devices):
             'nodes': network}
 
 
-def merge_full_snapshot(path, devices):
+def merge_full_snapshot(path, devices, *, inventory_complete=False):
     """Merge newly observed complete device records into the existing full JSON.
 
     The existing snapshot remains the source of configuration fields that are
@@ -129,6 +137,9 @@ def merge_full_snapshot(path, devices):
     if not isinstance(previous, dict) or not isinstance(previous.get('nodes'), list):
         return False
     incoming = {}
+    def entry_key(row):
+        uid = row.get('observation_uid') or row.get('uid')
+        return 'uid:' + str(uid) if uid and (row.get('type') == 'host' or row.get('observation_uid')) else 'name:' + str(row.get('name') or '')
     volatile = {'uid', 'power_status', 'reachability', 'status_reason', 'config_status',
                 'config_error', 'new_device', 'live_last_checked'}
     complete_names = set()
@@ -136,14 +147,16 @@ def merge_full_snapshot(path, devices):
         if not device.get('name'):
             continue
         row = copy.deepcopy(device)
+        if device.get('type') == 'host' and device.get('uid'):
+            row['observation_uid'] = device['uid']
         if device.get('config_updated_at') and device.get('collection_status') not in ('failed', 'partial', 'not_collected'):
-            complete_names.add(str(device['name']))
+            complete_names.add(entry_key(row))
         for key in volatile:
             row.pop(key, None)
-        incoming[str(row['name'])] = row
+        incoming[entry_key(row)] = row
 
     def merge_device(old, fresh):
-        complete = str(fresh.get('name')) in complete_names
+        complete = entry_key(fresh) in complete_names
         merged = copy.deepcopy(fresh) if complete else {**old, **fresh}
         old_ports = {str(p.get('name')): p for p in old.get('interfaces', []) if isinstance(p, dict) and p.get('name')}
         new_ports = []
@@ -163,13 +176,24 @@ def merge_full_snapshot(path, devices):
             continue
         if group.get('id') == 'end_devices':
             hosts = group.setdefault('hosts', [])
-            for index, old in enumerate(hosts):
+            replacements = []
+            for old in hosts:
                 name = str(old.get('name') or '')
-                if name in incoming:
-                    hosts[index] = merge_device(old, incoming[name])
-                    seen.add(name)
+                key = entry_key(old)
+                if key not in incoming and not old.get('observation_uid'):
+                    candidates = [k for k, fresh in incoming.items() if fresh.get('name') == name and k not in seen]
+                    if candidates:
+                        key = candidates[0]
+                        if key.startswith('uid:'):
+                            old = {}  # A legacy name cannot prove this instance's config/MAC.
+                if key in incoming and key not in seen:
+                    replacements.append(merge_device(old, incoming[key]))
+                    seen.add(key)
+                elif not (inventory_complete and old.get('observation_uid')):
+                    replacements.append(old)
+            group['hosts'] = replacements
             continue
-        name = str(group.get('name') or '')
+        name = entry_key(group)
         if name in incoming:
             replacement = merge_device(group, incoming[name])
             group.clear()
@@ -233,7 +257,11 @@ class LiveMonitor:
         self.adapter = adapter
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
+        self.diagnostics = create_diagnostics(self.root)
+        self.inventory_wakeup = threading.Event()
+        self.inventory_requested_uids = set()
         self.inventory = {}
+        self.inventory_uids = set()
         self.records = {}
         self.removal_counts = {}
         self.pending_probes = set()
@@ -241,6 +269,10 @@ class LiveMonitor:
         self.config_requests = set()
         self.initialized = False
         self.last_power = 0
+        self.power_uids = set()
+        self.presence_uids = set()
+        self.power_revision = 0
+        self.topology_revision = 0
         self.last_inventory = 0
         self.power_error = ''
         self.topology_error = ''
@@ -249,9 +281,15 @@ class LiveMonitor:
         self.full_config_rounds = 0
         self.events = read_json(self.root / 'json/live_events.json', [])[-500:]
         self.known = set(read_json(self.root / 'json/live_known.json', []))
+        # A restart continues an existing appearance; only an observed arrival
+        # creates a new episode, including when EVE reuses a numeric node UID.
+        self.saved_episodes = {d['uid']: d.get('observation_episode') for d in
+                               read_json(self.root / 'json/live_state.json').get('devices', []) if d.get('uid')}
         self.actual_path = self.root / 'json' / str(self.settings.get('actual_json') or 'Auto_Collect.json')
         seed_document = read_json(self.actual_path)
         self.seed = {d['name']: d for d in flat(seed_document) if d.get('name')}
+        self.seed_by_uid = {d['observation_uid']: d for d in flat(seed_document) if d.get('observation_uid')}
+        self.seed_counts = {name: sum(d.get('name') == name for d in flat(seed_document)) for name in self.seed}
         self.seed_collected_at = (seed_document.get('metadata', {}).get('collected_at_utc')
                                   if seed_document.get('metadata', {}).get('source') != 'automatic_eve_cli_ssh_live_merge' else None)
         self.config_cache = read_json(self.root / 'json/live_configs.json')
@@ -282,10 +320,10 @@ class LiveMonitor:
             previous_known = set(self.known)
             for uid, item in inventory.items():
                 if uid not in self.records:
-                    is_new = uid not in previous_known and (not first or bool(previous_known))
+                    is_new = not first or (bool(previous_known) and uid not in previous_known)
                     # Seed by name only on the first attachment. Never inherit after ID/UUID replacement.
-                    cached = self.config_cache.get(uid, {})
-                    seed = self.seed.get(item['name'], {}) if first and not is_new else {}
+                    cached = self.config_cache.get(uid, {}) if not is_new else {}
+                    seed = self._seed_for(uid, item['name']) if first and not is_new else {}
                     seed_at = seed.get('config_updated_at') or self.seed_collected_at
                     use_seed = bool(seed and seed_at and seed_at > (cached.get('updated_at') or ''))
                     seed = copy.deepcopy(seed if use_seed else (cached.get('config') or seed))
@@ -295,10 +333,11 @@ class LiveMonitor:
                         'power': item.get('power_status', 'unknown'), 'probe': {}, 'probe_at': 0,
                         'failures': 0, 'gateway_failures': 0, 'last_status': None, 'last_ports': {}}
                     self.records[uid].update(power_generation=0, recovery_pending=False, next_probe=0,
-                                             probe_attempt_at=0, probe_error=None)
+                                             probe_attempt_at=0, probe_error=None,
+                                             observation_episode=uuid.uuid4().hex if is_new else self.saved_episodes.get(uid))
                     if is_new:
                         self.event('DEVICE_ADDED', item['name'], 'Phát hiện thiết bị mới trong lab EVE: ' + item['name'],
-                                   baseline_check_pending=item.get('type') == 'host')
+                                   baseline_check_pending=item.get('type') == 'host', device_uid=uid)
                 elif self.inventory.get(uid, {}).get('name') not in (None, item['name']):
                     self.event('DEVICE_RENAMED', item['name'], 'Thiết bị đã đổi tên trên EVE')
                 old_ports = self.inventory.get(uid, {}).get('interfaces')
@@ -312,17 +351,31 @@ class LiveMonitor:
                 self.inventory[uid] = item
                 self.known.add(uid)
             # Require two COMPLETE successful inventories before deleting a node.
-            for uid in existing_uids - set(inventory):
+            # Include saved UIDs absent on startup, not only in-memory nodes.
+            # Failed/partial inventories never call reconcile and cannot count.
+            for uid in (existing_uids | previous_known) - set(inventory):
                 self.removal_counts[uid] = self.removal_counts.get(uid, 0) + 1
                 if self.removal_counts[uid] >= 2:
-                    self.event('DEVICE_REMOVED', self.inventory[uid]['name'], 'Thiết bị đã bị xóa khỏi lab EVE')
-                    self.inventory.pop(uid)
+                    if uid in self.inventory:
+                        self.event('DEVICE_REMOVED', self.inventory[uid]['name'], 'Thiết bị đã bị xóa khỏi lab EVE', device_uid=uid)
+                    self.inventory.pop(uid, None)
                     self.records.pop(uid, None)
                     self.known.discard(uid)
+                    self.saved_episodes.pop(uid, None)
+                    self.config_cache.pop(uid, None)
+                    self.removal_counts.pop(uid, None)
             self.initialized = True
             self.last_inventory = now
+            self.inventory_uids = set(inventory)
+            self.presence_uids = set(inventory)
+            self.topology_revision += 1
             self.topology_error = ''
-            self.config_revision += 1 if first or existing_uids != set(self.inventory) else 0
+            # A power poll may have requested these while this inventory was
+            # already being fetched. Its completed result satisfies the wakeup.
+            self.inventory_requested_uids.difference_update(inventory)
+            if not self.inventory_requested_uids:
+                self.inventory_wakeup.clear()
+            self.config_revision += 1 if first or existing_uids != set(self.inventory) or previous_known != self.known else 0
             atomic(self.root / 'json/live_known.json', sorted(self.known))
         if self.settings.get('merge_full_snapshot'):
             self._merge_current_snapshot()
@@ -330,14 +383,32 @@ class LiveMonitor:
     def _merge_current_snapshot(self):
         with self.lock:
             devices = [self._view(uid, time.time()) for uid in self.inventory]
-        merge_full_snapshot(self.actual_path, devices)
+        merge_full_snapshot(self.actual_path, devices, inventory_complete=True)
+
+    def _seed_for(self, uid, name):
+        if uid in self.seed_by_uid:
+            return self.seed_by_uid[uid]
+        candidate = self.seed.get(name, {})
+        return candidate if self.seed_counts.get(name) == 1 and not candidate.get('observation_uid') else {}
 
     def apply_powers(self, powers, now=None):
         with self.lock:
             self.last_power = time.time() if now is None else now
+            self.power_uids = set(powers)
+            self.presence_uids = set(powers)
+            self.power_revision += 1
             if self.power_error:
                 self.event('SOURCE_RECOVERED', 'EVE-NG', 'Đã kết nối lại nguồn giám sát EVE')
             self.power_error = ''
+            discovered = set(powers) - set(self.inventory)
+            missing = set(self.inventory) - set(powers)
+            if self.initialized and missing - self.inventory_requested_uids:
+                self.inventory_requested_uids.update(missing)
+                self.inventory_wakeup.set()
+            if self.initialized and discovered - self.inventory_requested_uids:
+                self.inventory_requested_uids.update(discovered)
+                self.inventory_wakeup.set()
+                self.diagnostics.info('[TOPO] Power observed %s new UID(s); requesting early inventory sync', len(discovered))
             for uid, record in self.records.items():
                 previous = record['power']
                 record['power'] = powers.get(uid, 'unknown')
@@ -366,11 +437,26 @@ class LiveMonitor:
             at = time.time() if now is None else now
             r['probe_attempt_at'] = at
             if result.get('reachable') is None and not result.get('ports'):
+                previous_error = r.get('probe_error')
                 r['probe_error'] = result.get('reason') or 'No usable port response'
+                if r['probe_error'] != previous_error:
+                    self.event('COLLECTION_FAILED', self.inventory[uid]['name'], r['probe_error'], 'warning', device_uid=uid, collection_kind='probe')
                 r['next_probe'] = at + min(5, self.settings['status_interval'])
                 return  # A failed attempt must not refresh the last valid observation.
             r['probe_error'] = None
+            previous_ports = {port_key(p['name']): p for p in r['config'].get('interfaces', [])}
+            previous_details = r['probe'].get('port_details') or {}
+            changed = any('ip_address' in detail and
+                (previous_details.get(name, previous_ports.get(port_key(name), {}))).get('ip_address') not in (None, detail['ip_address'])
+                for name, detail in (result.get('port_details') or {}).items())
+            old_host = r['probe'].get('host_addressing') or r['config']
+            changed = changed or any(old_host.get(k) not in (None, value) for k, value in (result.get('host_addressing') or {}).items())
+            if changed:
+                self.config_requests.add(uid)
+                r['next_config'] = 0
+                self.diagnostics.info('[CONFIG] Probe observed addressing change; queued collection for UID %s', uid)
             r['probe'] = result
+            r['probe_sequence'] = r.get('probe_sequence', 0) + 1
             self.observation_revision += 1
             r['probe_at'] = at
             r['next_probe'] = at + self.settings['status_interval']
@@ -401,8 +487,8 @@ class LiveMonitor:
         # node API.  EVE power is still authoritative for whether the VPC
         # node is running; the gateway ping adds reachability evidence.  A
         # missing/temporarily unreadable ping must not make a running VPC
-        # look UNKNOWN, while repeated gateway failures remain DOWN and emit
-        # a useful reason for the dashboard.
+        # look UNKNOWN or DOWN. Gateway failure is a separate connectivity
+        # finding (NET-VPC-001), never evidence that EVE stopped the node.
         raw = item.get('_raw') or {}
         kind = ' '.join(str(raw.get(key) or '') for key in ('template', 'type', 'icon', 'image')).lower()
         is_vpc = 'vpc' in kind or str(item.get('name') or '').lower().startswith('vpc')
@@ -412,7 +498,7 @@ class LiveMonitor:
             status, reason = 'unknown', 'Chưa xác nhận trạng thái EVE'
         elif is_vpc:
             if gateway.get('status') == 'unreachable' and r['gateway_failures'] >= 2:
-                status, reason = 'down', 'Không liên lạc được gateway'
+                status, reason = 'up', 'VPC đang chạy trên EVE; không liên lạc được gateway'
             elif gateway.get('status') == 'reachable':
                 status, reason = 'up', 'Gateway phản hồi'
             else:
@@ -436,6 +522,9 @@ class LiveMonitor:
             observed = probe_ports.get(key)
             details = probe_details.get(key, {})
             apply_port_evidence(merged, observed, details, config_stale=config_stale, power=power)
+            if 'ip_address' in details:
+                merged['ip_address'] = details['ip_address']
+                merged['ipv4_observed_at'] = datetime.fromtimestamp(r['probe_at'], timezone.utc).isoformat()
 
             if observed not in ('up', 'down'):
                 attached = (
@@ -487,9 +576,25 @@ class LiveMonitor:
                 )
                 ports.append(q)
         d.update(status=status, power_status=power, reachability=probe.get('reachable'), status_reason=reason,
+                 observation_episode=r.get('observation_episode'),
                  interfaces=ports, config_status=r['config_status'], config_error=r.get('config_error'),
+                 config_error_at=r.get('config_error_at'),
                  config_updated_at=r['config_updated_at'], new_device=bool(r['born'] and now-r['born'] < self.settings['new_device_window']),
                  live_last_checked= datetime.fromtimestamp(r['probe_at'], timezone.utc).isoformat() if r['probe_at'] else None)
+        if probe.get('host_addressing'):
+            d.update(probe['host_addressing'])
+            d['host_address_observed_at'] = d['live_last_checked']
+        d['presence_confirmed'] = uid in self.presence_uids and power != 'unknown'
+        def evidence(at):
+            return datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None
+        d['observation_evidence'] = {
+            'power': evidence(self.last_power) if d['presence_confirmed'] and uid in self.power_uids else None,
+            'topology': evidence(self.last_inventory) if not self.topology_error and d['presence_confirmed'] and uid in self.inventory_uids else None,
+            'probe': evidence(r['probe_at']) if probe and not r.get('probe_error') and power == 'up' else None,
+            'config': r['config_updated_at'] if not config_stale and power == 'up' and r['config_status'] not in ('waiting', 'failed') else None}
+        revisions = {'power': self.power_revision, 'topology': self.topology_revision, 'probe': r.get('probe_sequence', 0), 'config': r['config_updated_at']}
+        d['observation_ids'] = {source: str(uid) + '|' + source + '|' + str(revisions[source]) + '|' + str(at)
+                                for source, at in d['observation_evidence'].items() if at}
         d['live_last_attempt'] = datetime.fromtimestamp(r['probe_attempt_at'], timezone.utc).isoformat() if r.get('probe_attempt_at') else None
         d['live_probe_error'] = r.get('probe_error')
         d['config_stale'] = config_stale
@@ -600,6 +705,7 @@ class LiveMonitor:
                     r['config'] = result
                     r['config_status'] = 'ready'
                     r['config_error'] = None
+                    r['config_error_at'] = None
                     r['config_updated_at'] = utc()
                     r['recovery_pending'] = False
                     self.config_revision += 1
@@ -617,7 +723,11 @@ class LiveMonitor:
                 if self._collection_allowed(item):
                     r = self.records[uid]
                     r['config_status'] = 'waiting'
+                    previous_error = r.get('config_error')
                     r['config_error'] = str(exc)[:180]
+                    r['config_error_at'] = utc()
+                    if r['config_error'] != previous_error:
+                        self.event('COLLECTION_FAILED', item['name'], type(exc).__name__, 'warning', device_uid=uid, collection_kind='configuration')
         finally:
             with self.lock:
                 self.pending_configs.discard(uid)
@@ -651,14 +761,17 @@ class LiveMonitor:
         updated = {d['name']: d for d in flat(doc) if d.get('name')}
         with self.lock:
             self.seed = updated
+            self.seed_by_uid = {d['observation_uid']: d for d in flat(doc) if d.get('observation_uid')}
+            self.seed_counts = {name: sum(d.get('name') == name for d in flat(doc)) for name in self.seed}
             self.seed_collected_at = doc.get('metadata', {}).get('collected_at_utc')
             for uid, item in self.inventory.items():
                 r = self.records[uid]
-                if item['name'] in updated and uid not in self.pending_configs and not r['born']:
+                seed = self._seed_for(uid, item['name'])
+                if seed and uid not in self.pending_configs and not r['born']:
                     # Only replace newer individual config with a provably newer full scan.
                     at = doc.get('metadata', {}).get('collected_at_utc', '')
                     if not r['config_updated_at'] or at > r['config_updated_at']:
-                        r['config'] = copy.deepcopy(updated[item['name']])
+                        r['config'] = copy.deepcopy(seed)
                         r['config_updated_at'] = at or None
                         r['config_status'] = 'saved'
                         self.config_revision += 1
@@ -730,14 +843,54 @@ class LiveMonitor:
         return self._power_loop()
 
     def _inventory_loop(self):
+        next_regular = time.monotonic()
         while not self.stop_event.is_set():
+            # One existing worker handles both periodic and requested scans.
+            # A wakeup neither starts a new thread nor moves the regular deadline.
+            self.inventory_wakeup.wait(max(0, next_regular - time.monotonic()))
+            if self.stop_event.is_set():
+                break
+            with self.lock:
+                requested = set(self.inventory_requested_uids)
+                self.inventory_requested_uids.clear()
+                self.inventory_wakeup.clear()
             started = time.monotonic()
+            regular_due = started >= next_regular
+            if not regular_due and not requested:
+                continue
+            if regular_due:
+                next_regular = started + self.settings['topology_interval']
             try:
                 self.reconcile(self.adapter.inventory())
+                if requested:
+                    self.diagnostics.info('[TOPO] Early inventory sync finished: %s nodes', len(self.inventory))
             except Exception as exc:
                 with self.lock:
                     self.topology_error = 'Đồng bộ topology chưa thành công: ' + type(exc).__name__ + ((': ' + str(exc)) if str(exc) else '')
-            self.stop_event.wait(max(.1, self.settings['topology_interval']-(time.monotonic()-started)))
+                # Do not immediately retry a failed wakeup. The next power poll
+                # or regular inventory deadline can request another attempt.
+                self.diagnostics.warning('[TOPO] Inventory sync failed: %s', type(exc).__name__)
+            # A long scan also satisfies any regular deadline it ran through;
+            # avoid back-to-back catch-up scans against the EVE API.
+            while next_regular <= time.monotonic():
+                next_regular += self.settings['topology_interval']
+
+    def _record_transitions(self, data):
+        """Emit each observed transition once, retaining the node's UID."""
+        with self.lock:
+            source_good = data['monitor']['state'] == 'live'
+            for d in data['devices']:
+                r = self.records[d['uid']]
+                status = d['status']
+                if r['last_status'] not in (None, status) and source_good:
+                    self.event('DEVICE_' + status.upper(), d['name'], d['name'] + ': ' + str(d.get('status_reason') or status), 'warning' if status == 'down' else 'info', device_uid=d['uid'], mac_address=observed_mac(d))
+                r['last_status'] = status
+                for p in d['interfaces']:
+                    key, value = p['name'], p['status']
+                    old = r['last_ports'].get(key)
+                    if old is not None and old != value and value in ('up', 'down') and source_good:
+                        self.event('PORT_' + value.upper(), d['name'], f"{d['name']} {key}: {value.upper()}", 'warning' if value == 'down' else 'info', device_uid=d['uid'], interface=key, mac_address=observed_mac(d))
+                    r['last_ports'][key] = value
 
     def _schedule_loop(self):
         """Persist runtime state and emit transitions once per second.
@@ -752,19 +905,7 @@ class LiveMonitor:
                 self._sync_seed()
                 with self.lock:
                     data = self.payload()
-                    source_good = data['monitor']['state'] == 'live'
-                    for d in data['devices']:
-                        r = self.records[d['uid']]
-                        status = d['status']
-                        if r['last_status'] not in (None, status) and source_good:
-                            self.event('DEVICE_' + status.upper(), d['name'], d['name'] + ': ' + d['status_reason'], 'warning' if status == 'down' else 'info')
-                        r['last_status'] = status
-                        for p in d['interfaces']:
-                            key, value = p['name'], p['status']
-                            old = r['last_ports'].get(key)
-                            if old is not None and old != value and value in ('up', 'down') and source_good:
-                                self.event('PORT_' + value.upper(), d['name'], f"{d['name']} {key}: {value.upper()}", 'warning' if value == 'down' else 'info')
-                            r['last_ports'][key] = value
+                    self._record_transitions(data)
                 try:
                     self.notifier.observe({**data, 'incidents': self.incident_view})
                     data['notification_feed'] = self.notifier.snapshot()
@@ -841,24 +982,35 @@ class LiveMonitor:
             # has finished. Baseline edits must also trigger a new evaluation.
             states = [(d['name'], d.get('status'), [(p.get('name'), p.get('status'), p.get('admin_status'))
                        for p in d.get('interfaces', [])]) for d in devices]
-            signature = (self.config_revision, self.observation_revision,
+            signature = (self.config_revision, self.observation_revision, self.power_revision, self.topology_revision,
                          baseline_path.stat().st_mtime_ns, repr(states), data['monitor']['state'])
             if not devices or signature == self.evaluated_signature:
                 return None
             present = {node_id(d['name']) for d in devices}
-            removed_hosts = [r['device'] for r in (self.incident_view or {}).get('incidents', [])
-                             if r.get('rule_id') == 'NET-NODE-002' and r.get('field') == 'host'
-                             and r.get('state') != 'RESOLVED' and node_id(r['device']) not in present]
+            present_uids = {d['uid'] for d in devices}
+            removed_hosts = []
+            for incident in (self.incident_view or {}).get('incidents', []):
+                if incident.get('rule_id') != 'NET-NODE-002' or incident.get('field') != 'host' or incident.get('state') == 'RESOLVED':
+                    continue
+                uid = incident.get('device_uid')
+                if uid and uid not in present_uids and uid not in self.known or not uid and node_id(incident['device']) not in present:
+                    removed_hosts.append(incident)
+                elif not uid and any(d.get('type') == 'host' and d.get('uid') and node_id(d['name']) == node_id(incident['device']) for d in devices):
+                    # Retain history while retiring the old aggregated name key.
+                    removed_hosts.append({**incident, 'resolution_message': 'Đã chuyển cảnh báo cũ theo tên sang định danh UID của từng node'})
             if self.topology_error or data['monitor']['state'] != 'live':
                 removed_hosts = []
         baseline = read_json(baseline_path)
         if not baseline.get('nodes'):
             raise ValueError('Baseline is missing or invalid; no incidents were changed')
         actual = manual_document(devices)
-        result = NetworkRuleEngine(self.root / 'rules/rules.json').evaluate(
+        engine = NetworkRuleEngine(self.root / 'rules/rules.json')
+        result = engine.evaluate(
             baseline, actual, compare_json(baseline, actual),
             baseline_name=str(baseline_path), actual_name=str(self.root / 'json/live_actual.json'),
             removed_end_devices=removed_hosts)
+        from .evidence import annotate_checks
+        annotate_checks(result, {**data, 'incidents': self.incident_view or {}}, baseline, engine.defs)
         # A lifecycle database for live evidence is separate from the legacy
         # manual/offline incidents database. No old incidents are deleted.
         health = freshness(result)
@@ -871,6 +1023,7 @@ class LiveMonitor:
             view = make_view(db, health=health, result=changes, document=result,
                              db_path=db_path, input_path=self.root / 'json/live_findings.json')
         view['source'] = 'live'
+        view['classification_version'] = 2
         atomic(self.root / 'json/live_actual.json', actual)
         atomic(self.root / 'json/live_findings.json', result)
         atomic(self.root / 'json/live_incidents.json', view)
@@ -895,7 +1048,7 @@ class LiveMonitor:
             return
         if self.adapter is None:
             from .live_eve import EveAdapter
-            self.adapter = EveAdapter(self.settings)
+            self.adapter = EveAdapter(self.settings, diagnostics=self.diagnostics)
         self.adapter.port_observer = self._config_port_observation
         self.adapter.collection_allowed = self._collection_allowed
         self.adapter.collection_yield = self._should_yield_config
@@ -908,8 +1061,10 @@ class LiveMonitor:
 
     def stop(self):
         self.stop_event.set()
+        self.inventory_wakeup.set()
         self.notifier.stop()
         self.probes.shutdown(wait=False, cancel_futures=True)
         self.configs.shutdown(wait=False, cancel_futures=True)
         if self.adapter:
             self.adapter.close()
+        close_diagnostics(self.diagnostics)

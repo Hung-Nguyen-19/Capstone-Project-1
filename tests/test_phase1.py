@@ -32,14 +32,14 @@ def has_rule(report,id,status,device=None):
                for c in report['checks'])
 
 class Phase1Test(unittest.TestCase):
-    def test_unknown_vpc_is_medium_warning_even_without_cli_config(self):
+    def test_unknown_vpc_is_high_warning_even_without_cli_config(self):
         baseline = {'nodes': [{'id': 'r1', 'name': 'R1'}]}
         actual = copy.deepcopy(baseline)
         actual['nodes'].append({'id': 'end_devices', 'hosts': [{'name': 'VPC_DEMO', 'status': 'up'}]})
         report = NetworkRuleEngine(ROOT/'rules/rules.json').evaluate(baseline, actual, [],
             baseline_name='baseline.json', actual_name='live_actual.json')
         finding = next(r for r in report['findings'] if r['rule_id'] == 'NET-NODE-002')
-        self.assertEqual((finding['device'], finding['severity'], finding['field']), ('VPC_DEMO', 'medium', 'host'))
+        self.assertEqual((finding['device'], finding['severity'], finding['field']), ('VPC_DEMO', 'high', 'host'))
         self.assertFalse(any(r['device'] == 'end_devices' for r in report['checks'] if r['rule_id'] == 'NET-NODE-002'))
 
     def test_new_router_remains_informational_for_this_case(self):
